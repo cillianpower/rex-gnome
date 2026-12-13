@@ -13,7 +13,7 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 futures-util.workspace = true
 ghostty-vt = { path = "../ghostty-vt" }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 rex-protocol = { path = "../rex-protocol" }
 serde.workspace = true
 serde_json.workspace = true
