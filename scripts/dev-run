@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Builds the app and runs it in the desktop session as a transient user
+# service, so that it shows on screen even when started from a shell that has
+# no display. Logs go to `journalctl --user -u rex-gnome-dev`.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+"$root/scripts/tb" cargo build -p rex-gnome
+systemctl --user stop rex-gnome-dev 2>/dev/null || true
+systemd-run --user --quiet --unit=rex-gnome-dev --collect \
+  --setenv=RUST_LOG="${RUST_LOG:-warn,rex_gnome=debug}" --setenv=RUST_BACKTRACE=1 \
+  "$root/target/debug/rex-gnome" "$@"

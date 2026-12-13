@@ -1,5 +1,235 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="crates/rex-gnome/data/icons/hicolor/scalable/apps/io.github.grikomsn.RexGnome.svg" width="64" height="64" alt="">
 
 # rex-gnome
 
-Created in [T3 Code](https://t3.codes).
+An unofficial [Rex](https://www.superlogical.com/rex) client for the GNOME desktop.
+
+Rex is a terminal multiplexer by Superlogical. A Rex server runs your shells and keeps them running. Clients on other devices show the same sessions. Superlogical makes clients for Mac, iOS, and Windows. rex-gnome is a client for Linux, built with GTK 4, libadwaita, and libghostty-vt. It follows the look and behavior of Rex for Mac.
+
+This project is not affiliated with or endorsed by Superlogical.
+
+![The main window: three panes in a tab, with two more tabs](docs/screenshot.png)
+
+## Install
+
+rex-gnome needs a Rex server. [Install Rex](https://www.superlogical.com/rex/docs/linux/installation) first.
+
+Then run the install script:
+
+```sh
+curl -fsSL https://grikomsn.github.io/rex-gnome/install.sh | sh
+```
+
+The script picks a method for your system:
+
+| System | What the script does |
+| --- | --- |
+| Debian 13 or later, Ubuntu 25.04 or later | Adds the apt repository and installs the package |
+| Fedora 42 or later | Adds the dnf repository and installs the package |
+| Alpine 3.22 or later | Adds the apk repository and installs the package |
+| Arch Linux and its derivatives | Installs the package from the latest release |
+| Other x86_64 systems | Installs the release tarball into `~/.local`, without root |
+
+With a repository, the system's normal updates also update rex-gnome. To install into `~/.local` on any system, add `--method tarball`:
+
+```sh
+curl -fsSL https://grikomsn.github.io/rex-gnome/install.sh | sh -s -- --method tarball
+```
+
+rex-gnome needs GTK 4.18 and libadwaita 1.7 or later. Ubuntu 24.04 and other systems with older versions can't run it.
+
+### Install without the script
+
+- **Packages**: the [package repository page](https://grikomsn.github.io/rex-gnome/) shows how to add the apt, dnf, or apk repository yourself. It also lists the signing keys.
+- **Downloads**: each [release](https://github.com/grikomsn/rex-gnome/releases) has a `.deb`, an `.rpm`, an `.apk`, an Arch package, and tarballs for glibc and musl systems. `SHA256SUMS` lists their checksums.
+- **Source**: see [Build from source](#build-from-source).
+
+### Uninstall
+
+Remove a package with your package manager, for example `sudo apt remove rex-gnome`. To remove a tarball install:
+
+```sh
+curl -fsSL https://grikomsn.github.io/rex-gnome/install.sh | sh -s -- --uninstall
+```
+
+## What works
+
+rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
+
+| Works | Not yet |
+| --- | --- |
+| Sessions, tabs, and split panes, live from the server. Zoom, and floating panes that move, resize, and minimize. | |
+| The local server, and hosts over HTTPS and SSH. Prompts for SSH passphrases and host keys. | |
+| Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, and links | Images (Kitty graphics), ligatures |
+| Keyboard input, with dead keys, other layouts, and input methods such as Pinyin | |
+| Mouse selection, copy, paste, middle-click paste, and copy mode with Vim keys | Dropping files on a terminal |
+| Mouse and wheel reports to programs that ask for them | |
+| Scrollback, search, jumps between prompts, and resizing panes by dragging their borders | |
+| Key bindings from the server's `init.lua`, and shortcuts that you record in the app | |
+| Command palette, Go to Anything, session picker, Activity, and a sidebar with a filter | |
+| Tabs that you drag in the toolbar or the sidebar, with previews, icons, mute, and unread marks | Picture previews of tabs |
+| More windows, and a quick terminal | |
+| Settings, 34 built-in themes, and themes in Ghostty and iTerm formats | Rex's own 41 themes, which are Superlogical's artwork |
+| Actions that other clients run, such as `rex -C CLIENT do …` | |
+| Questions from scripts, with `rex.ui.input` and `rex.ui.pick` | Picking more than one item |
+| Program status on tabs (OSC 7501), and desktop notifications | |
+| Port forwarding and pairing, through the `rex` command and the server | |
+| Light and dark appearance that follows the desktop | |
+
+[docs/mac-parity.md](docs/mac-parity.md) compares each part with Rex for Mac.
+
+## Use
+
+### Hosts
+
+The app connects to the local Rex server at `$XDG_RUNTIME_DIR/rex/server.sock`, or to the address in `REX_SERVER`. It also connects to each host in that server's host list. All Rex clients on the machine share this list.
+
+```sh
+rex hosts add studio https://studio.example.ts.net
+rex hosts add devbox ssh://you@devbox
+```
+
+Add Remote Host… in the command palette does the same thing. The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
+
+### Settings and themes
+
+Open the settings with Ctrl+comma, or with Settings… in the command palette. The app keeps them in `~/.config/rex-gnome/settings.ini`.
+
+A theme sets the terminal colors, and the window colors follow from them. The app also reads themes in [Ghostty's format](https://ghostty.org/docs/features/theme) from `~/.config/rex-gnome/themes` and `~/.config/ghostty/themes`. Settings > Terminal > Import Theme also reads iTerm `.itermcolors` files.
+
+## Keys
+
+The default keys follow Ghostty on Linux. Where Ghostty has no key for an action, they follow Rex for Mac, with Ctrl+Shift in place of Command.
+
+| Action | Keys |
+| --- | --- |
+| Command palette | Ctrl+Shift+P |
+| Change session | Ctrl+Shift+K |
+| New session | Ctrl+Shift+N |
+| New tab | Ctrl+Shift+T |
+| Next tab, previous tab | Ctrl+Page Down, Ctrl+Page Up |
+| Go to tab 1 to 8, last tab | Alt+1 to Alt+8, Alt+9 |
+| Split right, split down | Ctrl+Shift+O, Ctrl+Shift+E |
+| Move focus | Ctrl+Alt+arrow |
+| Zoom pane | Ctrl+Shift+Enter |
+| Close pane | Ctrl+Shift+W |
+| Undo close | Ctrl+Shift+Z |
+| Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V |
+| Find | Ctrl+Shift+F |
+| Activity | Ctrl+Shift+A |
+| Show or hide the sidebar | Ctrl+Shift+B |
+| Font size | Ctrl+Plus, Ctrl+Minus, Ctrl+0 |
+| Settings | Ctrl+comma |
+| Full screen | F11 |
+| Go to Anything | Ctrl+Alt+P |
+| Go to Directory, Insert Path | Ctrl+Alt+G, Ctrl+Alt+I |
+| Copy mode | Ctrl+Shift+Space, then Vim keys |
+| Previous prompt, next prompt | Ctrl+Shift+Up, Ctrl+Shift+Down |
+| Scroll a page, or to the top or bottom | Shift+Page Up, Shift+Page Down, Shift+Home, Shift+End |
+| Move tab left, right | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down |
+| Move pane | Ctrl+Alt+Shift+arrow |
+| Float pane, minimize it | Ctrl+Alt+Enter, Ctrl+Alt+M |
+| New window | Ctrl+Alt+Shift+N |
+| Open a link | Ctrl+click |
+
+To change a key, select its command in the palette and press Ctrl+Return. You can also use Settings > Shortcuts.
+
+The quick terminal has no default key. To add one, open GNOME Settings > Keyboard > Custom Shortcuts and bind this command:
+
+```sh
+gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"
+```
+
+### Your own keys
+
+The app reads key bindings from the server's [configuration file](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts), `init.lua`, the same as Rex's own apps. Key sequences, modes, Lua functions, and custom actions all work:
+
+```lua
+rex.bind("ctrl+shift+y", "client.tab.new")
+rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+shift+d", "pane.split", { direction = "down" })
+rex.unbind("ctrl+shift+e")
+```
+
+Action names match Rex for Mac where both apps do the same thing, so one file works with both. `rex -C CLIENT actions` lists the actions of this app.
+
+## Scripting
+
+Every action is also a GIO application action, so other programs can run it. GIO action names can't contain `_`. To run an action with `_` in its name, or with arguments, use `do`:
+
+```sh
+gapplication action io.github.grikomsn.RexGnome client.tab.new
+gapplication action io.github.grikomsn.RexGnome do "'pane.split {\"direction\": \"down\"}'"
+gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"
+```
+
+Other Rex clients can also run actions, after you turn on Let Other Clients Run Actions in the settings:
+
+```sh
+rex -C CLIENT do client.tab.new
+rex -C CLIENT do pane.split direction=down
+```
+
+## Build from source
+
+You need:
+
+- Rust 1.92 or later
+- GTK 4.18 and libadwaita 1.7 or later, with their development files
+- `curl`, `tar`, `xz`, and a C compiler
+
+libghostty-vt has no Linux packages. This script downloads its release and the Zig compiler that builds it, checks their checksums, and builds it into `vendor/`. It installs nothing outside the repository.
+
+```sh
+scripts/bootstrap-deps.sh
+```
+
+Then build. On Fedora:
+
+```sh
+sudo dnf install gtk4-devel libadwaita-devel gcc
+cargo build --release
+target/release/rex-gnome
+```
+
+To install your build for your account, with a launcher and an icon, run `scripts/install-local`.
+
+To keep development packages off the host, for example on an image-based system, build in a [toolbox](https://containertoolbx.org). The binary runs on the host because both have the same libraries. `scripts/tb` runs a command in the `rex-gnome` toolbox, or directly when there is no toolbox.
+
+```sh
+toolbox create rex-gnome
+toolbox run -c rex-gnome sudo dnf install -y gtk4-devel libadwaita-devel gcc
+scripts/tb cargo build --release
+```
+
+## Develop
+
+```sh
+scripts/tb scripts/ci                  # format, lint, unit tests, release build
+scripts/tb scripts/gui-test            # the app, with real key and pointer events
+scripts/dev-run                        # build, and run in the desktop session
+scripts/dev-shot window.png            # save a picture of the running window
+scripts/desktop-input click 400 300    # real pointer and key events on a GNOME desktop
+scripts/package                        # release packages, into dist/
+cargo run -p rex-protocol --example probe   # try the protocol against the local server
+```
+
+`scripts/gui-test` starts a private Rex server, a virtual X screen (Xvfb), and a copy of the app. It controls the app with real key and pointer events. It does not touch your desktop, your server, or your settings. `scripts/gui-test --list` shows its tests. `scripts/tb scripts/gui-test readme-screenshot` makes `docs/screenshot.png` again.
+
+`scripts/desktop-input` checks the app on a real GNOME Wayland desktop. It sends pointer and key events through GNOME's remote desktop service and can save a picture of the screen. It moves your pointer and types into the focused window.
+
+The workspace has three crates:
+
+| Crate | Contents |
+| --- | --- |
+| [`rex-protocol`](crates/rex-protocol) | The control and data WebSocket protocols, with no UI code |
+| [`ghostty-vt`](crates/ghostty-vt) | Safe bindings to the parts of libghostty-vt that the app uses |
+| [`rex-gnome`](crates/rex-gnome) | The GTK app |
+
+[docs/protocol.md](docs/protocol.md) describes how the app uses the server API, including details that the server documentation does not give. [CONTRIBUTING.md](CONTRIBUTING.md) tells you how to send a change and how to make a release.
+
+## License
+
+MIT, the same license as libghostty. See [LICENSE](LICENSE). [THIRD-PARTY.md](THIRD-PARTY.md) lists the licenses of the code and data that the app uses.
+
+Rex and Superlogical are names of Superlogical, Inc. Ghostty is a name of its authors. This project uses these names only to say what it works with.

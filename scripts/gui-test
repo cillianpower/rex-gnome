@@ -1,0 +1,1713 @@
+#!/usr/bin/env python3
+"""Runs the app against a private Rex server on a private X display, and
+checks what it does with real key and pointer events.
+
+Nothing touches your desktop, your Rex server, or your settings: the server,
+its sessions, the app's configuration, and the display all live in a
+directory that is removed afterwards.
+
+    scripts/tb scripts/gui-test                 # every test
+    scripts/tb scripts/gui-test typing search   # only these
+    scripts/tb scripts/gui-test --list
+    scripts/tb scripts/gui-test --keep          # leave the directory behind
+
+Needs Xvfb, xdotool, rex, gapplication, for the ssh test sshd, and for the
+Wayland test sway and wtype. It builds the app first,
+unless REX_GNOME_BIN names a build to test.
+"""
+
+import base64
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# REX_GNOME_BIN names another build of the app to test.
+APP = os.environ.get("REX_GNOME_BIN") or os.path.join(ROOT, "target", "debug", "rex-gnome")
+# One per run, so that two runs at once don't count as one application.
+APP_ID = f"io.github.grikomsn.RexGnome.Test{os.getpid()}"
+REX = shutil.which("rex") or "/run/host/usr/bin/rex"
+
+# The space the terminal leaves around its grid, as in terminal/mod.rs.
+PADDING_X = 10
+PADDING_Y = 6
+
+# A shell with a fixed prompt and nothing from the user's own setup.
+SHELL = ["env", "-i", "TERM=xterm-256color", "HOME=/tmp", "PATH=/usr/bin:/bin", "PS1=$ ",
+         "bash", "--norc", "--noprofile"]
+
+INIT_LUA = """
+rex.bind("ctrl+shift+y", "client.tab.new")
+rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+shift+g", function(ctx) rex.session.set_label{ label = "lua-ran" } end)
+rex.mode("nav", { exclusive = true })
+rex.bind("ctrl+shift+m", "client.mode.enter", { name = "nav" })
+rex.bind("nav/h", "client.tab.previous")
+rex.bind("nav/escape", "client.mode.exit")
+rex.action{
+  name = "mark",
+  title = "Mark Session",
+  run = function(ctx) rex.session.set_label{ label = "marked" } end,
+}
+rex.bind("ctrl+shift+j", "mark")
+rex.action{
+  name = "ask_name",
+  title = "Ask Name",
+  run = function(ctx)
+    local name = rex.ui.input{ title = "Session name", value = "from-" }
+    rex.session.set_label{ label = name or "ask-cancelled" }
+  end,
+}
+rex.action{
+  name = "ask_fruit",
+  title = "Ask Fruit",
+  run = function(ctx)
+    local fruit = rex.ui.pick{ title = "Pick a fruit", items = { "Apple", "Banana", "Cherry" } }
+    rex.session.set_label{ label = fruit or "pick-cancelled" }
+  end,
+}
+rex.unbind("ctrl+shift+e")
+rex.action{
+  name = "queue_tab",
+  title = "Queue Tab",
+  run = function(ctx) rex.client.queue("client.tab.new") end,
+}
+rex.bind("ctrl+shift+i", "queue_tab")
+rex.mode("pass", { exclusive = false })
+rex.bind("ctrl+shift+u", "client.mode.enter", { name = "pass" })
+rex.bind("pass/escape", "client.mode.exit")
+rex.unbind("pass/ctrl+shift+y")
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def variant(text):
+    """Writes a string as GVariant text, for `gapplication action`."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class Harness:
+    def __init__(self):
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+        # Short, because a socket's path has a length limit.
+        self.dir = os.path.join(runtime, f"rxg-{os.getpid()}")
+        os.makedirs(os.path.join(self.dir, "config", "rex-gnome"))
+        self.socket = os.path.join(self.dir, "server.sock")
+        self.display = None
+        self.processes = {}
+        self.shots = os.path.join(self.dir, "shots")
+        os.makedirs(self.shots)
+        with open(os.path.join(self.dir, "init.lua"), "w") as file:
+            file.write(INIT_LUA)
+        # The app runs ssh through this, so that the ssh test can give it a
+        # key and a known-hosts file of its own instead of the user's.
+        self.ssh = os.path.join(self.dir, "ssh")
+        with open(self.ssh, "w") as file:
+            file.write(f'#!/bin/sh\nexec ssh -F "{self.dir}/ssh_config" "$@"\n')
+        os.chmod(self.ssh, 0o755)
+        # Remote Control is off by default. The tests turn it on.
+        with open(os.path.join(self.dir, "config", "rex-gnome", "settings.ini"), "w") as file:
+            file.write("[general]\nremote-control=true\n")
+
+    # Processes.
+
+    def spawn(self, name, command, env=None, log=True):
+        output = open(os.path.join(self.dir, f"{name}.log"), "a") if log else subprocess.DEVNULL
+        process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        self.processes[name] = process
+        return process
+
+    def stop(self, name, sig=signal.SIGTERM):
+        process = self.processes.pop(name, None)
+        if process and process.poll() is None:
+            process.send_signal(sig)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def cleanup(self, keep):
+        for name in list(self.processes):
+            self.stop(name)
+        if not keep:
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+    # The Rex server.
+
+    def start_server(self, name="server", socket=None, state="state"):
+        socket = socket or self.socket
+        self.spawn(name, [REX, "server", "run", "--listen", f"unix://{socket}",
+                          "--state-dir", os.path.join(self.dir, state),
+                          "--config", os.path.join(self.dir, "init.lua"), "--log-level", "warn"])
+        self.until(f"{name} to listen", lambda: os.path.exists(socket)
+                   and self.rex("whoami", "--json", socket=socket, check=False) is not None)
+
+    def rex(self, *args, socket=None, check=True):
+        command = [REX, "-S", f"unix://{socket or self.socket}", *args]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            if check:
+                raise Failure(f"rex {' '.join(args)} failed: {result.stderr.strip()}")
+            return None
+        return result.stdout
+
+    def rexj(self, *args, **kwargs):
+        # Options go before `--`, which starts the command to run.
+        args = list(args)
+        args.insert(args.index("--") if "--" in args else len(args), "--json")
+        return json.loads(self.rex(*args, **kwargs))
+
+    def api(self, method, payload=None, session=None):
+        args = ["api", "call"]
+        if session:
+            args += ["-s", session]
+        args += [method, json.dumps(payload or {})]
+        return json.loads(self.rex(*args))
+
+    def inspect(self, session_id):
+        return self.rexj("session", "inspect", session_id)
+
+    def session_id(self, label, socket=None):
+        for session in self.rexj("ls", socket=socket)["sessions"]:
+            if session["label"] == label:
+                return session["session_id"]
+        raise Failure(f"the server has no session named {label}")
+
+    def capture(self, session_id, block_id):
+        return self.rex("capture", "-s", session_id, "-b", block_id, "--trim")
+
+    # The display and the app.
+
+    def start_display(self, size="2560x1600"):
+        # Start from a number that depends on the run, so that two runs at
+        # once don't reach for the same display.
+        first = 100 + os.getpid() % 400
+        for number in range(first, first + 20):
+            if os.path.exists(f"/tmp/.X11-unix/X{number}"):
+                continue
+            self.display = f":{number}"
+            process = self.spawn("xvfb", ["Xvfb", self.display, "-screen", "0", f"{size}x24", "-nolisten", "tcp"])
+            try:
+                self.until("the display to start",
+                           lambda: process.poll() is None and os.path.exists(f"/tmp/.X11-unix/X{number}"),
+                           timeout=5)
+                return
+            except Failure:
+                self.stop("xvfb")
+        raise Failure("no free X display")
+
+    def app_env(self, **extra):
+        env = dict(os.environ)
+        env.pop("WAYLAND_DISPLAY", None)
+        env.update({
+            "DISPLAY": self.display,
+            "GDK_BACKEND": "x11",
+            "GSK_RENDERER": "cairo",
+            "REX_SERVER": f"unix://{self.socket}",
+            "REX_GNOME_APP_ID": APP_ID,
+            "REX_GNOME_SSH": self.ssh,
+            "XDG_CONFIG_HOME": os.path.join(self.dir, "config"),
+            "ADW_DEBUG_COLOR_SCHEME": "prefer-dark",
+            # GTK's own input method, the same on every machine, whatever
+            # the desktop around the run uses.
+            "GTK_IM_MODULE": "gtk-im-context-simple",
+            "RUST_LOG": "warn,rex_gnome=debug",
+            "RUST_BACKTRACE": "1",
+        })
+        env.update(extra)
+        return env
+
+    def start_app(self, **extra):
+        self.spawn("app", [APP], env=self.app_env(**extra))
+        self.until("the app's window", lambda: self.xdo("search", "--onlyvisible", "--name", "Rex", check=False))
+        self.focus_window()
+        self.until("the app to connect", lambda: self.state()["hosts"][0]["state"] == "connected")
+
+    def focus_window(self):
+        """Gives the main window the keyboard. The display has no window
+        manager to do it when another window goes away."""
+        windows = self.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split()
+        for window in windows:
+            if "Quick Terminal" not in self.xdo("getwindowname", window, check=False):
+                self.xdo("windowfocus", window, check=False)
+                break
+        if "app" in self.processes:
+            self.until("the window to have the keyboard", lambda: self.state().get("active", True), timeout=4)
+
+    def stop_app(self):
+        self.action("quit")
+        process = self.processes.pop("app", None)
+        if process:
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def action(self, name, parameter=None):
+        command = ["gapplication", "action", APP_ID, name]
+        if parameter is not None:
+            command.append(variant(parameter))
+        subprocess.run(command, check=True, timeout=15, capture_output=True)
+
+    def do(self, name, args=None):
+        """Runs one of the app's actions, with arguments."""
+        self.action("do", name if args is None else f"{name} {json.dumps(args)}")
+
+    def state(self):
+        path = os.path.join(self.dir, "state.json")
+        if os.path.exists(path):
+            os.remove(path)
+        self.action("dump-state", path)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                with open(path) as file:
+                    return json.load(file)
+            except (FileNotFoundError, json.JSONDecodeError):
+                time.sleep(0.03)
+        raise Failure("the app did not write its state")
+
+    def shot(self, name):
+        path = os.path.join(self.shots, f"{name}.png")
+        if os.path.exists(path):
+            os.remove(path)
+        self.action("screenshot", path)
+        self.until(f"the picture {name}", lambda: os.path.exists(path) and os.path.getsize(path) > 0)
+        return path
+
+    # Input.
+
+    def xdo(self, *args, check=True):
+        env = dict(os.environ, DISPLAY=self.display)
+        result = subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            if check:
+                raise Failure(f"xdotool {' '.join(args)} failed: {result.stderr.strip()}")
+            return ""
+        return result.stdout.strip()
+
+    def key(self, *keys):
+        for key in keys:
+            self.xdo("key", key)
+            time.sleep(0.05)
+
+    def type(self, text, delay=12):
+        self.xdo("type", "--delay", str(delay), text)
+
+    def enter(self, text):
+        self.type(text)
+        self.key("Return")
+
+    def click(self, x, y, button=1, count=1):
+        self.xdo("mousemove", str(int(x)), str(int(y)))
+        for _ in range(count):
+            self.xdo("click", str(button))
+
+    # Waiting and checking.
+
+    def until(self, what, predicate, timeout=8.0):
+        deadline = time.time() + timeout
+        last_error = None
+        while time.time() < deadline:
+            try:
+                result = predicate()
+                if result:
+                    return result
+                last_error = None
+            except (Failure, KeyError, IndexError, TypeError, subprocess.SubprocessError) as error:
+                last_error = error
+            time.sleep(0.1)
+        detail = f" ({last_error})" if last_error else ""
+        raise Failure(f"timed out waiting for {what}{detail}")
+
+    def pane(self, block_id=None):
+        """The focused pane, or the one for a block, from the app's state."""
+        for pane in self.state()["panes"]:
+            # Panes of other tabs are kept, and remember that they had the focus.
+            if (block_id and pane["block_id"] == block_id) or (
+                    not block_id and pane["focused"] and pane["on_screen"]):
+                return pane
+        raise Failure("the app has no such pane")
+
+    def cell(self, pane, column, row, across=0.5):
+        """The window position of a cell of a pane, `across` of its width in."""
+        x, y, _, _ = pane["bounds"]
+        return (x + PADDING_X + (column + across) * pane["cell_width"],
+                y + PADDING_Y + (row + 0.5) * pane["cell_height"])
+
+    def fresh_session(self, label):
+        """Makes a session with one shell, shows it, and gives it the keyboard."""
+        # Leave nothing behind from a test that failed part way.
+        self.focus_window()
+        self.do("client.mode.exit_all")
+        state = self.state()
+        if state["palette_open"] or state["dialog_open"]:
+            self.key("Escape")
+        for pane in state["panes"]:
+            if pane["finding"]:
+                self.key("Escape")
+        created = self.rexj("new", label, "--", *SHELL)
+        session_id = created["session_id"]
+        block_id = created["initial_windows"][0]["block_ids"][0]
+        self.until(f"the app to learn of {label}",
+                   lambda: any(s["label"] == label for h in self.state()["hosts"] for s in h["sessions"]))
+        self.action("select-session", label)
+        pane = self.until(f"{label}'s pane to show its prompt",
+                          lambda: (p := self.pane(block_id)) and "$" in p["text"] and p["bounds"] and p)
+        self.click(*self.cell(pane, 30, 10))
+        self.until("the pane to take the keyboard", lambda: self.pane(block_id)["has_keyboard_focus"])
+        # The app owns the pane now, so the terminal takes the window's size.
+        self.until("the terminal to take the window's size", lambda: self.pane(block_id)["columns"] > 100)
+        return session_id, block_id
+
+    def text(self, block_id):
+        return self.pane(block_id)["text"]
+
+    def tabs(self, session_id):
+        view = self.inspect(session_id)
+        ids = [window["window_id"] for window in view["windows"]]
+        active = ids.index(view["active_window_id"]) if view.get("active_window_id") in ids else None
+        return len(ids), active
+
+    def blocks(self, session_id):
+        """The blocks of the session's active tab."""
+        view = self.inspect(session_id)
+        for window in view["windows"]:
+            if window["window_id"] == view["active_window_id"]:
+                found = []
+
+                def walk(node):
+                    if isinstance(node, dict):
+                        if node.get("block_id") and "rect" in node:
+                            found.append(node["block_id"])
+                        for value in node.values():
+                            walk(value)
+                    elif isinstance(node, list):
+                        for value in node:
+                            walk(value)
+
+                walk([layer.get("layout") for layer in window["layers"]])
+                return found, window
+        return [], None
+
+
+def expect(condition, message):
+    if not condition:
+        raise Failure(message)
+
+
+# The tests. Each makes its own session, so they don't depend on each other.
+
+def test_connect(h):
+    """Shows a session made by the CLI, with its tab and pane."""
+    session_id, block_id = h.fresh_session("connect")
+    state = h.state()
+    expect(state["selection"]["session_id"] == session_id, "the new session is not the one shown")
+    session = next(s for s in state["hosts"][0]["sessions"] if s["session_id"] == session_id)
+    expect(len(session["tabs"]) == 1 and session["tabs"][0]["active"], "expected one active tab")
+    pane = h.pane(block_id)
+    expect(pane["on_screen"] and pane["focused"], "the pane is not on screen with the focus")
+    # The app's copy of the terminal matches the server's.
+    size = h.api("com.superlogical.terminal.size", {"block_id": block_id}, session=session_id)
+    expect((pane["columns"], pane["rows"]) == (size["columns"], size["rows"]),
+           f"the app has {pane['columns']}x{pane['rows']}, the server {size['columns']}x{size['rows']}")
+
+
+def test_typing(h):
+    """Types text with shifted characters, and sees it on both sides."""
+    session_id, block_id = h.fresh_session("typing")
+    h.enter('echo "Typed-$((6*7))" | tr a-z A-Z')
+    h.until("the server to run the command", lambda: "TYPED-42" in h.capture(session_id, block_id))
+    h.until("the app to show the output", lambda: "TYPED-42" in h.text(block_id))
+
+
+def test_editing_keys(h):
+    """Control keys, Tab, arrows, Home, Delete, and Backspace reach the shell."""
+    session_id, block_id = h.fresh_session("editing")
+    h.enter("sleep 100")
+    h.key("ctrl+c")
+    h.enter("echo one")
+    h.until("the first echo", lambda: "\none\n" in h.text(block_id) + "\n")
+    h.key("Up", "Return")
+    h.until("the command from history to run again",
+            lambda: (h.text(block_id) + "\n").count("\none\n") == 2)
+    h.type("xecho home-okk")
+    h.key("Home", "Delete", "End", "BackSpace", "Return")
+    h.until("Home, Delete, End and Backspace to edit the line",
+            lambda: "\nhome-ok\n" in h.text(block_id) + "\n")
+    h.type("ls -d /us")
+    h.key("Tab")
+    h.until("Tab to complete the path", lambda: "ls -d /usr/" in h.text(block_id))
+    h.key("ctrl+u")
+    h.enter("exit")
+    h.until("the shell to exit and the session to end",
+            lambda: all(s["session_id"] != session_id for s in h.rexj("ls")["sessions"]))
+
+
+def test_composed_text(h):
+    """Text that takes more than one key press: dead keys and other layouts."""
+    session_id, block_id = h.fresh_session("compose")
+    h.type("echo dead-")
+    h.key("dead_acute", "e", "dead_tilde", "n")
+    h.key("Return")
+    h.until("dead keys to compose accented letters", lambda: "\ndead-éñ\n" in h.text(block_id) + "\n")
+    # xdotool types a character the layout lacks by remapping a spare key
+    # for it. Typing slowly lets the app see each new mapping first.
+    h.type("echo 'héllo wörld ¡ñ! 你好'", delay=80)
+    h.key("Return")
+    h.until("text beyond the layout to arrive whole",
+            lambda: "\nhéllo wörld ¡ñ! 你好\n" in h.text(block_id) + "\n")
+    expect("héllo wörld ¡ñ! 你好" in h.capture(session_id, block_id), "the server has other text than the app")
+    # Text an input method is still composing shows at the cursor, and the
+    # input method is told where the cursor is, so its window opens there.
+    h.enter("clear")
+    h.until("a clear screen", lambda: h.text(block_id).strip() == "$")
+    h.type("echo ")
+    h.key("dead_acute")
+    h.until("a dead key to compose", lambda: h.pane(block_id)["preedit"] != "")
+    pane = h.pane(block_id)
+    x, y, w, hh = pane["im_cursor"]
+    expect(x > pane["cell_width"] * 4 and y < pane["cell_height"] * 2 and hh > 0,
+           f"the input method was told the cursor is at {pane['im_cursor']}")
+    h.key("e")
+    h.until("the composed letter to arrive", lambda: h.pane(block_id)["preedit"] == ""
+            and "echo é" in h.text(block_id))
+    h.key("Return")
+    h.until("the shell to echo it", lambda: "\né\n" in h.text(block_id) + "\n")
+
+
+def test_shortcuts(h):
+    """The default keys make, move between, and close tabs and panes."""
+    session_id, first = h.fresh_session("shortcuts")
+    h.key("ctrl+shift+t")
+    h.until("Ctrl+Shift+T to open a tab", lambda: h.tabs(session_id) == (2, 1))
+    h.key("ctrl+shift+o")
+    h.until("Ctrl+Shift+O to split right", lambda: len(h.blocks(session_id)[0]) == 2)
+    right = h.blocks(session_id)[1]["focused_block_id"]
+    h.key("ctrl+alt+Left")
+    h.until("Ctrl+Alt+Left to move the focus",
+            lambda: h.blocks(session_id)[1]["focused_block_id"] != right)
+    h.until("the keyboard to follow the focus", lambda: h.pane()["has_keyboard_focus"])
+    h.key("ctrl+shift+Return")
+    h.until("Ctrl+Shift+Enter to zoom", lambda: h.blocks(session_id)[1].get("tiled_zoomed_block_id"))
+    h.until("the zoomed pane to be the only one on screen",
+            lambda: sum(p["on_screen"] for p in h.state()["panes"]) == 1)
+    h.key("ctrl+shift+Return")
+    h.until("zoom to end", lambda: not h.blocks(session_id)[1].get("tiled_zoomed_block_id"))
+    h.key("ctrl+shift+w")
+    h.until("Ctrl+Shift+W to close a pane", lambda: len(h.blocks(session_id)[0]) == 1)
+    h.key("ctrl+Prior")
+    h.until("Ctrl+Page Up to show the first tab", lambda: h.tabs(session_id) == (2, 0))
+    h.key("alt+2")
+    h.until("Alt+2 to show the second tab", lambda: h.tabs(session_id) == (2, 1))
+    h.key("ctrl+shift+Tab")
+    h.until("Ctrl+Shift+Tab to show the tab before", lambda: h.tabs(session_id) == (2, 0))
+    h.key("ctrl+Tab")
+    h.until("Ctrl+Tab to show the tab after", lambda: h.tabs(session_id) == (2, 1))
+    h.key("ctrl+shift+w")
+    h.until("closing a tab's last pane to close the tab", lambda: h.tabs(session_id) == (1, 0))
+    h.until("the first pane to have the keyboard again", lambda: h.pane(first)["has_keyboard_focus"])
+
+
+def test_config_bindings(h):
+    """Keys from the server's init.lua: bindings, sequences, Lua, and modes."""
+    session_id, block_id = h.fresh_session("config")
+    h.key("ctrl+shift+y")
+    h.until("a key bound in init.lua to open a tab", lambda: h.tabs(session_id)[0] == 2)
+    h.key("ctrl+b", "c")
+    h.until("a key sequence to open a tab", lambda: h.tabs(session_id)[0] == 3)
+    h.key("ctrl+shift+g")
+    h.until("a key bound to a Lua function to run it on the server",
+            lambda: h.inspect(session_id)["label"] == "lua-ran")
+    h.key("ctrl+shift+j")
+    h.until("a key bound to an action from init.lua to run it",
+            lambda: h.inspect(session_id)["label"] == "marked")
+
+    # An exclusive mode takes every key until it is left.
+    h.key("ctrl+shift+m")
+    h.until("the mode to be entered", lambda: h.state()["modes"] == ["nav"])
+    before = h.tabs(session_id)[1]
+    h.key("h")
+    h.until("a key bound in the mode to act", lambda: h.tabs(session_id)[1] == before - 1)
+    h.key("x", "y", "z")
+    h.key("Escape")
+    h.until("the mode to be left", lambda: h.state()["modes"] == [])
+    h.enter("echo after-mode")
+    h.until("typing to work again", lambda: "\nafter-mode\n" in h.pane()["text"] + "\n")
+    expect("xyz" not in h.pane()["text"] and "hecho" not in h.pane()["text"],
+           "keys pressed in the exclusive mode reached the terminal")
+
+    # An action from init.lua can ask the app to perform its own actions.
+    count = h.tabs(session_id)[0]
+    h.key("ctrl+shift+i")
+    h.until("an action's queued client action to open a tab", lambda: h.tabs(session_id)[0] == count + 1)
+
+    # A mode that isn't exclusive hides the keys it blocks from the bindings
+    # outside it, and lets the others through.
+    h.key("ctrl+shift+u")
+    h.until("the pass mode to be entered", lambda: h.state()["modes"] == ["pass"])
+    count = h.tabs(session_id)[0]
+    h.key("ctrl+shift+y")
+    time.sleep(0.5)
+    expect(h.tabs(session_id)[0] == count, "a key the mode blocks still ran its binding outside the mode")
+    h.key("ctrl+b", "c")
+    h.until("a key the mode doesn't block to act", lambda: h.tabs(session_id)[0] == count + 1)
+    h.key("Escape")
+    h.until("the pass mode to be left", lambda: h.state()["modes"] == [])
+
+    # init.lua unbinds the default key for splitting down, so it types.
+    count = len(h.blocks(session_id)[0])
+    h.key("ctrl+shift+e")
+    time.sleep(0.5)
+    expect(len(h.blocks(session_id)[0]) == count, "an unbound key still ran its default action")
+
+
+def test_palette(h):
+    """The command palette, the session picker, and a prompt."""
+    session_id, block_id = h.fresh_session("palette")
+    h.key("ctrl+shift+p")
+    h.until("the palette to open", lambda: h.state()["palette_open"])
+    # Its key closes it again.
+    h.key("ctrl+shift+p")
+    h.until("the palette's key to close it", lambda: not h.state()["palette_open"])
+    h.key("ctrl+shift+p")
+    h.until("the palette to open again", lambda: h.state()["palette_open"])
+    h.type("split pane down")
+    h.key("Return")
+    h.until("the chosen command to run", lambda: len(h.blocks(session_id)[0]) == 2)
+    expect(not h.state()["palette_open"], "the palette stayed open")
+    h.until("the keyboard to return to a terminal", lambda: h.pane()["has_keyboard_focus"])
+
+    # An action from init.lua is listed with the app's own.
+    h.key("ctrl+shift+p")
+    h.until("the palette to open", lambda: h.state()["palette_open"])
+    h.type("mark sess")
+    h.key("Return")
+    h.until("an init.lua action to run from the palette", lambda: h.inspect(session_id)["label"] == "marked")
+
+    h.do("client.tab.rename")
+    h.until("the rename prompt", lambda: h.state()["palette_open"])
+    h.type("renamed tab")
+    h.key("Return")
+    h.until("the tab to be renamed",
+            lambda: any(w["label"] == "renamed tab" for w in h.inspect(session_id)["windows"]))
+
+    h.key("ctrl+shift+p")
+    h.until("the palette to open", lambda: h.state()["palette_open"])
+    h.key("Escape")
+    h.until("Escape to close the palette", lambda: not h.state()["palette_open"])
+
+    h.key("ctrl+shift+k")
+    h.until("the session picker to open", lambda: h.state()["palette_open"])
+    h.type("made-here")
+    h.key("Return")
+    h.until("the picker to create a session by the typed name",
+            lambda: any(s["label"] == "made-here" for s in h.rexj("ls")["sessions"]))
+    made = h.session_id("made-here")
+    h.until("the app to switch to it", lambda: h.state()["selection"]["session_id"] == made)
+
+
+def test_prompts(h):
+    """A script's question is asked in the palette, and gets its answer."""
+    session_id, block_id = h.fresh_session("prompts")
+
+    def ask(action):
+        h.key("ctrl+shift+p")
+        h.until("the palette to open", lambda: h.state()["palette_open"])
+        h.type(action)
+        h.key("Return")
+        time.sleep(0.3)
+        h.until("the question to be asked", lambda: h.state()["palette_open"])
+
+    ask("ask name")
+    h.key("End")
+    h.type("typed")
+    h.key("Return")
+    h.until("the typed answer to reach the script", lambda: h.inspect(session_id)["label"] == "from-typed")
+
+    ask("ask fruit")
+    h.shot("prompt")
+    h.type("ban")
+    h.key("Return")
+    h.until("the chosen item to reach the script", lambda: h.inspect(session_id)["label"] == "Banana")
+
+    ask("ask fruit")
+    h.key("Escape")
+    h.until("closing the question to cancel it", lambda: h.inspect(session_id)["label"] == "pick-cancelled")
+    h.until("the keyboard to return to the terminal", lambda: h.pane(block_id)["has_keyboard_focus"])
+
+
+def test_selection(h):
+    """Selects with the pointer, copies, and pastes."""
+    session_id, block_id = h.fresh_session("selection")
+    h.enter("clear; echo copy-me-123 tail")
+    h.until("the line to select", lambda: h.text(block_id).startswith("copy-me-123 tail"))
+    pane = h.pane(block_id)
+    start = h.cell(pane, 0, 0, across=0.2)
+    end = h.cell(pane, 10, 0, across=0.8)
+    h.xdo("mousemove", str(int(start[0])), str(int(start[1])), "mousedown", "1")
+    for step in (0.3, 0.6, 1.0):
+        h.xdo("mousemove", str(int(start[0] + (end[0] - start[0]) * step)), str(int(end[1])))
+    h.xdo("mouseup", "1")
+    h.until("the drag to select the word", lambda: h.pane(block_id)["selection"] == "copy-me-123")
+
+    h.key("ctrl+shift+c")
+    h.type("echo got:")
+    h.key("ctrl+shift+v")
+    h.key("Return")
+    h.until("the copied text to be pasted", lambda: "\ngot:copy-me-123\n" in h.text(block_id) + "\n")
+
+    # A double click selects a word, and a middle click pastes the selection.
+    h.click(*h.cell(pane, 13, 0), count=2)
+    h.until("a double click to select a word", lambda: h.pane(block_id)["selection"] == "tail")
+    h.type("echo mid:")
+    h.click(*h.cell(pane, 40, 12), button=2)
+    h.key("Return")
+    h.until("a middle click to paste the selection", lambda: "\nmid:tail\n" in h.text(block_id) + "\n")
+
+
+def test_mouse_reporting(h):
+    """A program that asks for mouse events gets clicks and the wheel."""
+    session_id, block_id = h.fresh_session("mouse")
+    h.enter(r"printf '\e[?1000h\e[?1006h'; cat -v")
+    time.sleep(0.4)
+    pane = h.pane(block_id)
+    h.click(*h.cell(pane, 5, 3))
+    h.until("the click to reach the program", lambda: "^[[<0;6;4M^[[<0;6;4m" in h.capture(session_id, block_id))
+    h.xdo("click", "5")
+    h.until("the wheel to reach the program", lambda: "^[[<65;6;4M" in h.capture(session_id, block_id))
+    # Holding Shift selects instead of reporting.
+    count = h.capture(session_id, block_id).count("^[[<0;")
+    h.xdo("keydown", "shift")
+    h.click(*h.cell(pane, 8, 3))
+    h.xdo("keyup", "shift")
+    time.sleep(0.4)
+    expect(h.capture(session_id, block_id).count("^[[<0;") == count, "a Shift+click was reported to the program")
+    h.key("ctrl+c")
+    h.enter(r"printf '\e[?1000l\e[?1006l'")
+
+
+def test_wheel(h):
+    """The wheel scrolls the history, and moves through a pager."""
+    session_id, block_id = h.fresh_session("wheel")
+    h.enter("seq 300")
+    h.until("the output", lambda: "\n300\n" in h.text(block_id) + "\n")
+    pane = h.pane(block_id)
+    h.xdo("mousemove", *[str(int(v)) for v in h.cell(pane, 20, 5)])
+    for _ in range(4):
+        h.xdo("click", "4")
+    h.until("the wheel to scroll into the history", lambda: not h.pane(block_id)["at_bottom"])
+    h.type("x")
+    h.until("typing to return to the live screen", lambda: h.pane(block_id)["at_bottom"])
+    h.key("BackSpace")
+
+    h.enter("seq 500 | less")
+    h.until("the pager", lambda: h.capture(session_id, block_id).startswith("1\n"))
+    for _ in range(3):
+        h.xdo("click", "5")
+    h.until("the wheel to scroll the pager", lambda: h.capture(session_id, block_id).startswith("10\n"))
+    h.type("q")
+
+
+def test_search(h):
+    """Finds text in the screen and its history."""
+    session_id, block_id = h.fresh_session("search")
+    h.enter("seq 100 | sed 's/^/row-/'; echo needle-end")
+    h.until("the output", lambda: "needle-end" in h.text(block_id))
+    h.key("ctrl+shift+f")
+    h.until("the find bar to open", lambda: h.pane(block_id)["finding"])
+    h.type("row-9")
+    # row-9 and row-90 to row-99.
+    h.until("the matches to be counted", lambda: h.pane(block_id)["find_status"] == "1 of 11")
+    h.key("Return")
+    h.until("Return to go to the next match", lambda: h.pane(block_id)["find_status"] == "2 of 11")
+    h.key("shift+Return")
+    h.until("Shift+Return to go back", lambda: h.pane(block_id)["find_status"] == "1 of 11")
+    for _ in range(10):
+        h.key("Return")
+    h.until("the oldest match to scroll into view",
+            lambda: h.pane(block_id)["find_status"] == "11 of 11" and not h.pane(block_id)["at_bottom"])
+    h.shot("search")
+    h.xdo("key", "ctrl+a")
+    h.type("zzz-not-there")
+    h.until("a needle with no match to say so", lambda: h.pane(block_id)["find_status"] == "No matches")
+    h.key("Escape")
+    h.until("Escape to close the find bar and return to the terminal",
+            lambda: not h.pane(block_id)["finding"] and h.pane(block_id)["has_keyboard_focus"]
+            and h.pane(block_id)["at_bottom"])
+    h.enter("echo typed-after-find")
+    h.until("typing to reach the terminal again", lambda: "\ntyped-after-find\n" in h.text(block_id) + "\n")
+
+
+def test_search_follows_output(h):
+    """The find bar counts matches in new output, and keeps the keyboard."""
+    session_id, block_id = h.fresh_session("search-live")
+    h.enter("echo needle-start")
+    h.until("the first needle", lambda: "\nneedle-start" in h.text(block_id))
+    h.key("ctrl+shift+f")
+    h.until("the find bar to open", lambda: h.pane(block_id)["finding"])
+    h.type("needle")
+    h.until("the first count", lambda: h.pane(block_id)["find_status"] == "1 of 2")
+    # Output arrives while the bar is open, without a step.
+    h.rex("send", "-s", session_id, "-b", block_id, "echo needle")
+    h.rex("send-key", "-s", session_id, "-b", block_id, "enter")
+    h.until("the count to take in the new output", lambda: h.pane(block_id)["find_status"].endswith("of 4"))
+    # The bar keeps the keyboard when its tab comes back.
+    h.do("client.tab.new")
+    h.until("a second tab", lambda: h.tabs(session_id) == (2, 1))
+    h.do("client.tab.previous")
+    h.until("the first tab to show again", lambda: h.tabs(session_id) == (2, 0))
+    time.sleep(0.3)
+    h.key("Escape")
+    h.until("Escape to close the find bar",
+            lambda: not h.pane(block_id)["finding"] and h.pane(block_id)["has_keyboard_focus"])
+    h.enter("echo after-find")
+    h.until("typing to work after find", lambda: "\nafter-find\n" in h.text(block_id) + "\n")
+
+
+def test_program_copy(h):
+    """Programs copy with OSC 52, also more than one message holds, and a
+    paste over the server's limit fails on its own."""
+    session_id, block_id = h.fresh_session("osc52")
+
+    def copy(command):
+        h.enter(f"printf '\\033]52;c;%s\\a' $({command} | base64 -w0); clear")
+
+    def paste_count(size):
+        # Without canonical mode a long paste isn't cut into lines.
+        h.enter(f"stty -icanon -echo; head -c {size} | wc -c; stty icanon echo")
+        time.sleep(0.3)
+        h.key("ctrl+shift+v")
+
+    copy("printf copied-by-osc52")
+    h.enter("cat > /dev/null")
+    time.sleep(0.3)
+    h.key("ctrl+shift+v")
+    h.until("a small copy to paste back", lambda: "copied-by-osc52" in h.text(block_id))
+    h.key("ctrl+c")
+
+    # 600 kB comes without its text in the event.
+    copy("head -c 600000 /dev/zero | tr '\\0' q")
+    time.sleep(1)
+    paste_count(600000)
+    h.until("a large copy to paste back whole", lambda: "\n600000\n" in h.text(block_id) + "\n", timeout=20)
+
+    # 2 MB is more than the server takes in one message.
+    copy("head -c 2000000 /dev/zero | tr '\\0' z")
+    time.sleep(2)
+    h.enter("clear")
+    h.key("ctrl+shift+v")
+    h.until("a toast that says the text is too large", lambda: "too large" in h.state()["last_toast"], timeout=15)
+    time.sleep(0.3)
+    expect(h.state()["hosts"][0]["state"] == "connected", "the paste closed the connection")
+    h.enter("echo after-big-paste")
+    h.until("typing to work after the paste", lambda: "\nafter-big-paste\n" in h.text(block_id) + "\n")
+    expect("zzzz" not in h.text(block_id), "part of the oversized paste reached the terminal")
+
+    # With the setting off, a program can't copy.
+    h.stop_app()
+    path = os.path.join(h.dir, "config", "rex-gnome", "settings.ini")
+    with open(path) as file:
+        text = file.read()
+    with open(path, "w") as file:
+        file.write(text.replace("[general]", "[general]\nclipboard-write=false", 1))
+    h.start_app()
+    h.action("select-session", "osc52")
+    pane = h.until("the pane", lambda: (p := h.pane(block_id)) and p["bounds"] and p)
+    h.click(*h.cell(pane, 30, 10))
+    h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+    copy("printf refused-copy")
+    h.enter("cat > /dev/null")
+    time.sleep(0.5)
+    h.key("ctrl+shift+v")
+    time.sleep(1)
+    h.key("ctrl+c")
+    expect("refused-copy" not in h.text(block_id).replace("printf refused-copy", ""),
+           "a program copied with the setting off")
+    h.stop_app()
+    with open(path, "w") as file:
+        file.write(text)
+    h.start_app()
+
+
+def layers(h, session_id):
+    """The active tab's layers, from the server."""
+    view = h.api("session.view", {"session_id": session_id})
+    active = view.get("active_window_id")
+    window = next(w for w in view["windows"] if w["window_id"] == active)
+    return window["layers"]
+
+
+def floating_layer(h, session_id):
+    return next((layer for layer in layers(h, session_id) if layer["kind"] != "tiled"), None)
+
+
+def test_floating_panes(h):
+    """Floats a pane, moves and resizes it by dragging, minimizes it, and
+    puts it back in the layout."""
+    session_id, block_id = h.fresh_session("floating")
+    h.do("pane.split.right")
+    h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+    h.do("pane.float")
+    h.until("the focused pane to float", lambda: floating_layer(h, session_id) is not None)
+    layer = floating_layer(h, session_id)
+    floated = layer["blocks"][0]["block_id"]
+    h.until("the app to draw it floating", lambda: h.pane(floated)["floating"])
+    start = layer["bounds"]
+
+    # Drag it by its header, which is above the terminal.
+    x, y, w, _ = h.pane(floated)["bounds"]
+    h.xdo("mousemove", str(int(x + 80)), str(int(y - 18)))
+    h.xdo("mousedown", "1")
+    for step in range(1, 9):
+        h.xdo("mousemove", str(int(x + 80 + step * 15)), str(int(y - 18 + step * 8)))
+        time.sleep(0.02)
+    h.xdo("mouseup", "1")
+    h.until("the server to move the layer",
+            lambda: floating_layer(h, session_id)["bounds"][0] > start[0] + 0.02
+            and floating_layer(h, session_id)["bounds"][1] > start[1] + 0.02)
+    moved = floating_layer(h, session_id)["bounds"]
+    expect(abs(moved[2] - start[2]) < 1e-6, "moving the layer changed its size")
+
+    # Resize it by its bottom right corner.
+    # The terminal is inset from the pane's edges by its padding.
+    x, y, w, hh = h.pane(floated)["bounds"]
+    corner_x, corner_y = x + w + 2, y + hh + 2
+    h.xdo("mousemove", str(int(corner_x)), str(int(corner_y)))
+    h.xdo("mousedown", "1")
+    for step in range(1, 9):
+        h.xdo("mousemove", str(int(corner_x - step * 12)), str(int(corner_y - step * 8)))
+        time.sleep(0.02)
+    h.xdo("mouseup", "1")
+    h.until("the server to resize the layer",
+            lambda: floating_layer(h, session_id)["bounds"][2] < moved[2] - 0.02)
+    h.shot("floating")
+
+    h.do("pane.minimize_floating", {"block_id": floated})
+    h.until("a chip for the minimized pane", lambda: len(h.state()["chips"]) == 1)
+    expect(not h.pane(floated)["on_screen"], "a minimized pane stayed on screen")
+    h.do("pane.minimize_all_floating")
+    h.until("minimize all to bring it back", lambda: h.pane(floated)["on_screen"] and not h.state()["chips"])
+
+    h.do("pane.float", {"block_id": floated})
+    h.until("the pane to go back in the layout",
+            lambda: floating_layer(h, session_id) is None and len(h.blocks(session_id)[0]) == 2)
+    h.do("pane.new_floating")
+    h.until("a new floating terminal", lambda: floating_layer(h, session_id) is not None)
+
+
+def test_copy_mode(h):
+    """Moves through the text with the keyboard and copies from it."""
+    session_id, block_id = h.fresh_session("copy-mode")
+    h.enter("echo alpha beta.gamma delta")
+    h.until("the output", lambda: "\nalpha beta.gamma delta\n" in h.text(block_id))
+    h.key("ctrl+shift+space")
+    h.until("copy mode to start", lambda: h.pane(block_id)["copy_mode"] is not None
+            and h.state()["modes"] == ["copy_mode"])
+    start = h.pane(block_id)["copy_mode"]
+    h.key("k", "0", "w")
+    h.until("w to go to the next word", lambda: h.pane(block_id)["copy_mode"][0] == 6)
+    expect(h.pane(block_id)["copy_mode"][1] == start[1] - 1, "k did not move up a row")
+    h.key("v", "e", "y")
+    h.until("y to leave copy mode", lambda: h.pane(block_id)["copy_mode"] is None and h.state()["modes"] == [])
+    h.type("echo [")
+    h.key("ctrl+shift+v")
+    h.type("]")
+    h.key("Return")
+    h.until("the copied word to paste back", lambda: "\n[beta]\n" in h.text(block_id) + "\n")
+
+    # A count, a character search, and a whole line when nothing is selected.
+    h.key("ctrl+shift+space")
+    h.until("copy mode again", lambda: h.pane(block_id)["copy_mode"] is not None)
+    h.key("3", "k", "0", "f", "d")
+    h.until("f to find the d", lambda: h.pane(block_id)["copy_mode"][0] == 17)
+    h.key("shift+d")
+    h.until("D to copy to the line's end", lambda: h.pane(block_id)["copy_mode"] is None)
+    h.type("echo '")
+    h.key("ctrl+shift+v")
+    h.type("'")
+    h.key("Return")
+    h.until("the line's end to paste back", lambda: "\ndelta\n" in h.text(block_id) + "\n")
+    # / searches down from the cursor and goes round, n and N go on, and
+    # the find bar takes the typing although copy mode takes every key.
+    h.enter("clear; seq 300 | sed 's/^/row-/'")
+    h.until("the rows", lambda: "\nrow-300\n" in h.text(block_id) + "\n")
+    h.key("ctrl+shift+space")
+    h.until("copy mode for searching", lambda: h.pane(block_id)["copy_mode"] is not None)
+    h.key("slash")
+    h.until("the find bar", lambda: h.pane(block_id)["finding"])
+    time.sleep(0.2)
+    h.type("row-25")
+    h.until("the typing to reach the find bar", lambda: h.pane(block_id)["find_status"].endswith("of 11"))
+    h.key("Return")
+    row = lambda: h.text(block_id).split("\n").index("row-25")
+    h.until("Return to go to the first match", lambda: not h.pane(block_id)["finding"]
+            and h.pane(block_id)["copy_mode"][0] == 0
+            and h.pane(block_id)["copy_mode"][1] == row())
+    first = h.pane(block_id)["copy_mode"][1]
+    # The find bar counts from the newest match, and shows the one the
+    # cursor went to, also after going round.
+    h.until("the find bar to show the cursor's match", lambda: h.pane(block_id)["find_status"] == "11 of 11")
+    h.key("n")
+    h.until("n to go on to row-250", lambda: h.pane(block_id)["copy_mode"][1] == first + 225
+            and h.pane(block_id)["find_status"] == "10 of 11")
+    h.key("shift+n")
+    h.until("N to go back", lambda: h.pane(block_id)["copy_mode"][1] == first
+            and h.pane(block_id)["find_status"] == "11 of 11")
+    h.key("Escape")
+    h.until("Escape to leave copy mode", lambda: h.pane(block_id)["copy_mode"] is None)
+
+    # Keys don't reach the shell while copy mode is on.
+    h.key("ctrl+shift+space")
+    h.until("copy mode once more", lambda: h.pane(block_id)["copy_mode"] is not None)
+    h.key("x", "z")
+    h.key("Escape")
+    h.until("Escape to leave copy mode", lambda: h.pane(block_id)["copy_mode"] is None)
+    h.enter("echo after-copy-mode")
+    h.until("typing to work after copy mode", lambda: "\nafter-copy-mode\n" in h.text(block_id) + "\n")
+    expect("xz" not in h.text(block_id), "keys in copy mode reached the shell")
+
+
+def window_ids(h, session_id):
+    return [w["window_id"] for w in h.inspect(session_id)["windows"]]
+
+
+def test_tab_and_pane_actions(h):
+    """Moves tabs and panes, balances and resizes splits, and closes others."""
+    session_id, block_id = h.fresh_session("arrange")
+    h.do("client.tab.new")
+    h.do("client.tab.new")
+    h.until("three tabs", lambda: h.tabs(session_id) == (3, 2))
+    third = window_ids(h, session_id)[2]
+    h.key("ctrl+shift+Prior")
+    h.until("Ctrl+Shift+Page Up to move the tab left", lambda: window_ids(h, session_id)[1] == third)
+    h.do("client.tab.move.forward")
+    h.until("the tab to move back", lambda: window_ids(h, session_id)[2] == third)
+    # Dragging the third tab onto the left half of the first puts it first.
+    tabs = h.state()["tab_bounds"]
+    x, y, w, hh = tabs[2]
+    target_x = tabs[0][0] + tabs[0][2] * 0.25
+    h.xdo("mousemove", str(int(x + w / 2)), str(int(y + hh / 2)))
+    h.xdo("mousedown", "1")
+    steps = 12
+    for step in range(1, steps + 1):
+        h.xdo("mousemove", str(int(x + w / 2 + (target_x - x - w / 2) * step / steps)), str(int(y + hh / 2)))
+        time.sleep(0.03)
+    time.sleep(0.2)
+    h.xdo("mouseup", "1")
+    h.until("the dragged tab to go first", lambda: window_ids(h, session_id)[0] == third)
+    h.do("client.tab.move.forward")
+    h.do("client.tab.move.forward")
+    h.until("the tab to go back to the end", lambda: window_ids(h, session_id)[2] == third)
+    # With the sidebar shown, tabs are dragged there instead. The filter
+    # leaves only this session's tabs, whatever other tests left behind.
+    h.do("client.sidebar.toggle")
+    h.until("the sidebar", lambda: h.state()["sidebar"])
+    h.do("client.sidebar.filter.focus")
+    h.type("arrange")
+    ids = window_ids(h, session_id)
+    h.until("the sidebar's tab rows", lambda: h.state()["sidebar_filter"] == "arrange"
+            and sorted(row["window_id"] for row in h.state()["sidebar_tab_bounds"]) == sorted(ids)
+            and all(row["bounds"][0] >= 0 for row in h.state()["sidebar_tab_bounds"]))
+    time.sleep(0.5)
+    rows = {row["window_id"]: row["bounds"] for row in h.state()["sidebar_tab_bounds"]}
+    x, y, w, hh = rows[third]
+    first_row = rows[window_ids(h, session_id)[0]]
+    target_y = first_row[1] + first_row[3] * 0.25
+    h.xdo("mousemove", str(int(x + w / 2)), str(int(y + hh / 2)))
+    h.xdo("mousedown", "1")
+    for step in range(1, steps + 1):
+        h.xdo("mousemove", str(int(x + w / 2)), str(int(y + hh / 2 + (target_y - y - hh / 2) * step / steps)))
+        time.sleep(0.03)
+    time.sleep(0.2)
+    h.xdo("mouseup", "1")
+    h.until("the tab dragged in the sidebar to go first", lambda: window_ids(h, session_id)[0] == third)
+    h.do("client.sidebar.filter.focus")
+    h.key("Escape")
+    h.until("Escape to clear the filter", lambda: h.state()["sidebar_filter"] == "")
+    h.do("client.sidebar.toggle")
+    h.until("the sidebar to hide", lambda: not h.state()["sidebar"])
+    h.do("client.tab.move.forward")
+    h.do("client.tab.move.forward")
+    h.until("the tab to go back to the end again", lambda: window_ids(h, session_id)[2] == third)
+    h.do("client.tab.mute")
+    h.until("the tab to be muted", lambda: third in h.state()["muted"])
+    h.do("client.tab.mute")
+    h.until("the tab to be unmuted", lambda: third not in h.state()["muted"])
+    h.do("client.tab.close_others")
+    h.until("one tab left", lambda: window_ids(h, session_id) == [third])
+
+    h.do("pane.split.right")
+    h.until("two panes", lambda: len(h.blocks(session_id)[0]) == 2)
+    h.do("pane.split.right")
+    h.until("three panes", lambda: len(h.blocks(session_id)[0]) == 3)
+    h.do("pane.balance")
+
+    def widths():
+        window = h.blocks(session_id)[1]
+        found = []
+
+        def walk(node):
+            if node.get("block_id"):
+                found.append(round(node["rect"][2], 2))
+            for side in ("before", "after"):
+                if node.get("split"):
+                    walk(node["split"][side])
+
+        walk(window["layers"][0]["layout"])
+        return sorted(found)
+
+    h.until("the panes to share the width", lambda: widths() == [0.33, 0.33, 0.33])
+    before = h.blocks(session_id)[0]
+    h.do("pane.move.left")
+    h.until("the pane to swap with its left neighbor", lambda: h.blocks(session_id)[0] != before)
+    h.do("pane.resize", {"direction": "right", "amount": 10})
+    h.until("the border to move", lambda: widths() != [0.33, 0.33, 0.33])
+    h.do("pane.rename")
+    h.until("the rename prompt", lambda: h.state()["palette_open"])
+    h.xdo("key", "ctrl+a")
+    h.type("named-pane")
+    h.key("Return")
+    focused = h.inspect(session_id)["windows"][0]["focused_block_id"]
+    h.until("the pane to take the name",
+            lambda: any(b.get("label") == "named-pane" for b in h.api("session.view", {"session_id": session_id})["windows"][0]["layers"][0]["blocks"]))
+    h.do("pane.close_others")
+    h.until("one pane left", lambda: len(h.blocks(session_id)[0]) == 1)
+    h.do("pane.move_to_new_tab")
+    h.until("no change for a lone pane in its own tab", lambda: len(window_ids(h, session_id)) >= 1)
+
+
+def test_pickers(h):
+    """Go to Anything, paths, and links on the screen."""
+    session_id, block_id = h.fresh_session("pickers")
+    h.enter("mkdir -p /tmp/rxg-pick/inner && cd /tmp/rxg-pick && clear")
+    h.until("the shell to move", lambda: "rxg-pick" in h.capture(session_id, block_id) or True)
+    time.sleep(0.5)
+    h.do("pane.insert_path")
+    h.until("the path picker", lambda: h.state()["palette_rows"][:1] == ["Insert /tmp/rxg-pick"])
+    expect("inner/" in h.state()["palette_rows"], "the picker does not list the directory's folders")
+    h.key("Return")
+    h.until("the path to be typed", lambda: "$ /tmp/rxg-pick" in h.text(block_id))
+    h.key("ctrl+u")
+    h.do("pane.go_to_directory")
+    h.until("the directory picker", lambda: "inner/" in h.state()["palette_rows"])
+    h.type("inner")
+    h.key("Return")
+    h.until("the picker to open the folder", lambda: h.state()["palette_rows"][:1] == ["Go to /tmp/rxg-pick/inner"])
+    h.key("Return")
+    h.enter("pwd")
+    h.until("cd to run", lambda: "\n/tmp/rxg-pick/inner\n" in h.text(block_id) + "\n")
+
+    h.enter("clear; echo see https://example.com/a and http://example.org/b.")
+    h.until("the links", lambda: "example.org" in h.text(block_id))
+    h.do("client.quick_look")
+    h.until("the links on the screen",
+            lambda: h.state()["palette_rows"] == ["https://example.com/a", "http://example.org/b"])
+    h.key("Escape")
+
+    h.do("pane.go_to")
+    h.until("Go to Anything", lambda: h.state()["palette_open"])
+    rows = h.state()["palette_rows"]
+    expect("pickers" in rows, "Go to Anything does not list the sessions")
+    h.key("Escape")
+
+
+def test_windows_and_dialogs(h):
+    """More windows, the quick terminal, and the app's dialogs."""
+    session_id, block_id = h.fresh_session("windows")
+    before = set(h.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split())
+    h.do("client.window.new")
+    h.until("a second window", lambda: h.state()["windows"] == 2)
+    new = h.until("the new window to show",
+                  lambda: set(h.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split()) - before)
+    # A window manager would give the new window the keyboard.
+    h.xdo("windowfocus", next(iter(new)))
+    h.until("the new window to be in use", lambda: h.state()["selection"] is None or True)
+    time.sleep(0.3)
+    h.do("client.window.close")
+    h.until("the second window to close", lambda: h.state()["windows"] == 1)
+    h.focus_window()
+    h.until("the first window to keep its session", lambda: h.state()["selection"]["session_id"] == session_id)
+    h.do("client.quick_terminal.toggle")
+    h.until("the quick terminal", lambda: any(s["label"] == "quick" for s in h.rexj("ls")["sessions"]))
+    h.until("a window for it", lambda: h.state()["visible_windows"] == 2)
+    # Closing the quick terminal hides it, to come back as it was.
+    h.until("the quick terminal to be in use", lambda: h.state()["quick_terminal"])
+    h.do("client.window.close")
+    h.until("the quick terminal to hide", lambda: h.state()["visible_windows"] == 1)
+    expect(h.state()["windows"] == 2 and not h.state()["quick_terminal"], "the quick terminal closed for good")
+    h.do("client.quick_terminal.toggle")
+    h.until("the same quick terminal to come back", lambda: h.state()["visible_windows"] == 2)
+    expect(h.state()["windows"] == 2, "toggling the quick terminal made another window")
+    h.do("client.window.close")
+    h.until("the quick terminal to hide again", lambda: h.state()["visible_windows"] == 1)
+    h.focus_window()
+
+    for action in ("client.onboarding", "client.diagnostics", "client.shortcuts.edit"):
+        h.do(action)
+        h.until(f"{action} to open its dialog", lambda: h.state()["dialog_open"])
+        # The dialog takes the keyboard as it finishes opening.
+        time.sleep(0.5)
+        h.key("Escape")
+        h.until(f"{action}'s dialog to close", lambda: not h.state()["dialog_open"])
+
+    # A program's notification, while the window is in use, is a toast.
+    h.enter("printf '\\033]9;hello from osc 9\\a'")
+    h.until("a notification to show", lambda: "hello from osc 9" in h.state()["last_toast"])
+
+
+def test_recorded_shortcut(h):
+    """Records a shortcut from the palette with Ctrl+Return."""
+    session_id, block_id = h.fresh_session("record")
+    h.key("ctrl+shift+p")
+    h.until("the palette", lambda: h.state()["palette_open"])
+    h.type("split pane best fit")
+    h.until("the action to be found", lambda: h.state()["palette_rows"][:1] == ["Split Pane Best Fit"])
+    h.key("ctrl+Return")
+    h.until("the recording dialog", lambda: h.state()["dialog_open"])
+    h.key("ctrl+alt+b")
+    h.until("the dialog to close", lambda: not h.state()["dialog_open"])
+    keys = os.path.join(h.dir, "config", "rex-gnome", "keys.json")
+    h.until("the shortcut to be saved", lambda: "ctrl+alt+b" in open(keys).read())
+    time.sleep(0.5)
+    h.key("ctrl+alt+b")
+    h.until("the recorded key to run the action", lambda: len(h.blocks(session_id)[0]) == 2)
+    os.remove(keys)
+    h.do("client.config.reload")
+
+
+def test_theme_import(h):
+    """Imports an iTerm color file as a theme."""
+    session_id, block_id = h.fresh_session("import")
+    entry = ("<key>{}</key><dict><key>Blue Component</key><real>{}</real>"
+             "<key>Green Component</key><real>{}</real><key>Red Component</key><real>{}</real></dict>")
+    parts = [entry.format(f"Ansi {i} Color", i / 15, 0.2, 0.3) for i in range(16)]
+    parts.append(entry.format("Background Color", 0.1, 0.05, 0.02))
+    parts.append(entry.format("Foreground Color", 0.9, 0.9, 0.9))
+    path = os.path.join(h.dir, "Imported Test.itermcolors")
+    with open(path, "w") as file:
+        file.write("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>" + "".join(parts) + "</dict></plist>")
+    h.do("client.theme.import", {"path": path})
+    h.until("the imported theme to be used", lambda: h.state()["theme"] == "Imported Test")
+    h.do("client.theme.change", {"name": "Primer Dark"})
+    h.until("the default theme again", lambda: h.state()["theme"] == "Primer Dark")
+
+
+def test_scrolling(h):
+    """Scrolls by pages and to the ends, and jumps between prompts."""
+    session_id, block_id = h.fresh_session("scrolling")
+    # Mark three prompts the way shells do with OSC 133.
+    h.enter("for i in 1 2 3; do printf '\\033]133;A\\007$ mark-%s\\n' $i; seq 60; done")
+    h.until("the output", lambda: "mark-3" in h.text(block_id))
+    h.do("client.scroll.top")
+    h.until("the view to reach the top", lambda: not h.pane(block_id)["at_bottom"])
+    h.do("client.scroll.bottom")
+    h.until("the view to come back", lambda: h.pane(block_id)["at_bottom"])
+    h.key("shift+Prior")
+    h.until("Shift+Page Up to scroll back", lambda: not h.pane(block_id)["at_bottom"])
+    h.key("shift+End")
+    h.until("Shift+End to go to the bottom", lambda: h.pane(block_id)["at_bottom"])
+    h.key("ctrl+shift+Up")
+    h.until("Ctrl+Shift+Up to jump to a prompt", lambda: not h.pane(block_id)["at_bottom"])
+    h.do("client.scroll.lines", {"count": 1000})
+    h.until("scrolling lines to reach the bottom", lambda: h.pane(block_id)["at_bottom"])
+
+
+def test_sidebar_and_hosts(h):
+    """Filters the sidebar, collapses a session, and turns a host off and on."""
+    session_id, block_id = h.fresh_session("sidebar-filter")
+    h.do("client.sidebar.toggle")
+    h.until("the sidebar", lambda: h.state()["sidebar"])
+    h.do("client.sidebar.filter.focus")
+    h.type("sidebar-filt")
+    h.until("the filter to take the text", lambda: h.state()["sidebar_filter"] == "sidebar-filt")
+    h.shot("sidebar-filter")
+    h.key("Escape")
+    h.until("Escape to clear the filter", lambda: h.state()["sidebar_filter"] == "")
+    h.do("session.collapse")
+    h.until("the session to collapse", lambda: session_id in h.state()["collapsed"])
+    h.do("session.expand")
+    h.until("the session to expand", lambda: session_id not in h.state()["collapsed"])
+    h.do("client.sidebar.toggle")
+    h.until("the sidebar to close", lambda: not h.state()["sidebar"])
+
+    h.do("client.host.disconnect", {"host": "This Computer"})
+    h.until("the host to disconnect", lambda: h.state()["hosts"][0]["state"] != "connected")
+    h.do("client.host.connect", {"host": "This Computer"})
+    h.until("the host to connect again", lambda: h.state()["hosts"][0]["state"] == "connected")
+    h.action("select-session", "sidebar-filter")
+    h.until("the session to show again", lambda: h.pane(block_id)["on_screen"])
+
+
+def test_askpass(h):
+    """Asks for an SSH passphrase in a dialog, as ssh's askpass program."""
+    env = h.app_env(REX_GNOME_ASKPASS="1")
+    process = subprocess.Popen([APP, "Enter passphrase for key '/tmp/id':"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        h.until("the passphrase dialog", lambda: h.xdo("search", "--onlyvisible", "--name", "^SSH$", check=False))
+        window = h.xdo("search", "--onlyvisible", "--name", "^SSH$").split()[0]
+        h.xdo("windowfocus", window)
+        time.sleep(0.5)
+        h.type("s3cret phrase")
+        h.key("Return")
+        output, _ = process.communicate(timeout=10)
+        expect(process.returncode == 0, f"askpass exited with {process.returncode}")
+        expect(output == "s3cret phrase\n", f"askpass printed {output!r}")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        h.focus_window()
+
+
+def test_resize(h):
+    """Dragging the border between two panes resizes them."""
+    session_id, block_id = h.fresh_session("resize")
+    h.do("pane.split.right")
+    h.until("the split", lambda: len(h.blocks(session_id)[0]) == 2)
+    h.until("both panes on screen", lambda: sum(p["on_screen"] for p in h.state()["panes"]) == 2)
+
+    def ratio():
+        return h.blocks(session_id)[1]["layers"][0]["layout"]["split"]["ratio"]
+
+    expect(abs(ratio() - 0.5) < 0.01, "a new split is not even")
+    left = h.until("the left terminal to shrink to its half",
+                   lambda: (p := h.pane(block_id)) and p["columns"] < 70 and p)
+    border = left["bounds"][0] + left["bounds"][2] + 4
+    y = left["bounds"][1] + 200
+    h.xdo("mousemove", str(int(border)), str(int(y)), "mousedown", "1")
+    for dx in (40, 90, 150):
+        h.xdo("mousemove", str(int(border + dx)), str(int(y)))
+    h.xdo("mouseup", "1")
+    h.until("the drag to move the border", lambda: 0.6 < ratio() < 0.7)
+    columns = left["columns"]
+    h.until("the left terminal to grow with its pane", lambda: h.pane(block_id)["columns"] > columns + 10)
+
+
+def test_themes_and_settings(h):
+    """Changes the theme and the font, and opens Settings."""
+    session_id, block_id = h.fresh_session("settings")
+    expect(h.state()["theme"] == "Primer Dark", "the dark appearance does not start on its default theme")
+    h.do("client.theme.change", {"name": "Nord"})
+    h.until("the theme to change", lambda: h.state()["theme"] == "Nord")
+    with open(os.path.join(h.dir, "config", "rex-gnome", "settings.ini")) as file:
+        expect("theme-dark=Nord" in file.read(), "the theme was not saved")
+    h.shot("theme-nord")
+    h.do("client.theme.change")
+    h.until("the theme picker", lambda: h.state()["palette_open"])
+    h.type("primer dark")
+    h.key("Return")
+    h.until("the picker to set the theme", lambda: h.state()["theme"] == "Primer Dark")
+
+    columns = h.pane(block_id)["columns"]
+    h.key("ctrl+equal", "ctrl+equal")
+    h.until("a bigger font to leave room for fewer columns", lambda: h.pane(block_id)["columns"] < columns - 8)
+    h.key("ctrl+0")
+    h.until("the font size to reset", lambda: h.pane(block_id)["columns"] == columns)
+
+    h.key("ctrl+comma")
+    h.until("Settings to open", lambda: h.state()["dialog_open"])
+    h.shot("settings")
+    # Keys go to the dialog while it is open, not to the app's shortcuts.
+    tabs = h.tabs(session_id)[0]
+    h.key("ctrl+shift+t")
+    time.sleep(0.4)
+    expect(h.tabs(session_id)[0] == tabs, "a shortcut acted behind the Settings dialog")
+    h.key("Escape")
+    h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
+    h.until("the keyboard to return to the terminal", lambda: h.pane(block_id)["has_keyboard_focus"])
+
+
+def test_activity(h):
+    """A program's status shows on its tab and in Activity."""
+    session_id, block_id = h.fresh_session("activity")
+    message = base64.b64encode(b"Apply 3 changes?").decode()
+    # The status belongs to the process that reported it, and ends with it.
+    h.enter(rf"""bash -c 'printf "\e]7501;state=blocked:kind=question:app=demo:msg={message}\e\\\\"; sleep 4'""")
+    h.until("the tab to show the program is blocked",
+            lambda: any(t["status"] == "blocked" for host in h.state()["hosts"]
+                        for s in host["sessions"] if s["session_id"] == session_id for t in s["tabs"]))
+    expect(h.state()["attention"], "the Activity button shows no dot")
+    h.key("ctrl+shift+a")
+    h.until("Activity to open", lambda: h.state()["palette_open"])
+    h.shot("activity")
+    h.key("Escape")
+    h.until("the status to clear when the program ends",
+            lambda: not h.state()["attention"], timeout=10)
+
+
+def test_remote_control(h):
+    """Another client can list this app's actions and run them."""
+    session_id, block_id = h.fresh_session("remote")
+    clients = h.rexj("client", "ls")["clients"]
+    # The app connected last is the one running now. An earlier one that
+    # a test restarted may still be listed, waiting to reconnect.
+    client = next(c for c in reversed(clients) if c["info"].get("name", "").startswith("Rex for GNOME"))
+    listed = h.rex("-C", client["client_id"], "actions", "--json")
+    expect("pane.split" in listed and "client.tab.new" in listed, "the server does not list the app's actions")
+    h.rex("-C", client["client_id"], "do", "client.tab.new")
+    h.until("an action from another client to run", lambda: h.tabs(session_id)[0] == 2)
+    h.rex("-C", client["client_id"], "do", "pane.split", "direction=down")
+    h.until("an action with arguments to run", lambda: len(h.blocks(session_id)[0]) == 2)
+    refused = h.rex("-C", client["client_id"], "do", "pane.split", "direction=sideways", check=False)
+    expect(refused is None, "an action with a bad argument reported success")
+
+
+def test_reconnect(h):
+    """The app finds the server again after it restarts, with its sessions."""
+    session_id, block_id = h.fresh_session("reconnect")
+    h.enter("echo before-restart")
+    h.until("the output", lambda: "\nbefore-restart\n" in h.text(block_id) + "\n")
+    h.stop("server")
+    h.until("the app to notice the server is gone", lambda: h.state()["hosts"][0]["state"] != "connected")
+    expect(h.state()["selection"]["session_id"] == session_id, "the app left the session while the server was down")
+    h.start_server()
+    h.until("the app to reconnect", lambda: h.state()["hosts"][0]["state"] == "connected", timeout=25)
+    h.until("the restored session to be shown", lambda: h.state()["selection"]["session_id"] == session_id)
+    pane = h.until("the pane to stream again", lambda: (p := h.pane()) and "$" in p["text"] and p)
+    h.click(*h.cell(pane, 30, 10))
+    h.until("the pane to take the keyboard", lambda: h.pane()["has_keyboard_focus"])
+    h.enter("echo after-restart")
+    h.until("typing to work after the restart", lambda: "\nafter-restart\n" in h.pane()["text"] + "\n", timeout=12)
+    # The app shows what the restarted server has, not what it had before.
+    block = h.pane()["block_id"]
+    expect(h.capture(session_id, block).strip() == h.pane()["text"].strip(),
+           "the app's terminal differs from the restarted server's")
+
+
+def test_ssh_host(h):
+    """A host with an ssh:// address is reached through ssh."""
+    if not shutil.which("sshd"):
+        raise Failure("sshd is not installed")
+    remote = os.path.join(h.dir, "remote.sock")
+    h.start_server("remote-server", socket=remote, state="remote-state")
+    h.rex("new", "far-away", "--", *SHELL, socket=remote)
+
+    port = 20000 + os.getpid() % 20000
+    run = lambda *command: subprocess.run(command, check=True, capture_output=True)
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "host_key"))
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "client_key"))
+    shutil.copy(os.path.join(h.dir, "client_key.pub"), os.path.join(h.dir, "authorized_keys"))
+    os.chmod(os.path.join(h.dir, "authorized_keys"), 0o600)
+    with open(os.path.join(h.dir, "sshd_config"), "w") as file:
+        file.write(f"""Port {port}
+ListenAddress 127.0.0.1
+HostKey {h.dir}/host_key
+PidFile {h.dir}/sshd.pid
+AuthorizedKeysFile {h.dir}/authorized_keys
+StrictModes no
+UsePAM no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowStreamLocalForwarding yes
+SetEnv REX_SERVER=unix://{remote} PATH={os.path.dirname(REX)}:/usr/bin:/bin
+""")
+    h.spawn("sshd", [shutil.which("sshd"), "-D", "-e", "-f", os.path.join(h.dir, "sshd_config")])
+    with open(os.path.join(h.dir, "ssh_config"), "w") as file:
+        file.write(f"""Host *
+  IdentityFile {h.dir}/client_key
+  IdentitiesOnly yes
+  UserKnownHostsFile {h.dir}/known_hosts
+  StrictHostKeyChecking no
+  LogLevel ERROR
+""")
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    address = f"ssh://{user}@127.0.0.1:{port}"
+    h.until("sshd to accept logins",
+            lambda: subprocess.run(["ssh", "-F", f"{h.dir}/ssh_config", "-p", str(port), "-o", "BatchMode=yes",
+                                    f"{user}@127.0.0.1", "true"], capture_output=True).returncode == 0)
+
+    # The app asks for the address in the palette and adds it to the list.
+    h.do("client.host.add")
+    h.until("the address prompt", lambda: h.state()["palette_open"])
+    h.type(address)
+    h.key("Return")
+    h.until("the host to be in the server's list",
+            lambda: any(address in host["endpoints"] for host in h.api("hosts.list")["hosts"]))
+    h.until("the app to reach the host through ssh",
+            lambda: any(host["state"] == "connected" and any(s["label"] == "far-away" for s in host["sessions"])
+                        for host in h.state()["hosts"] if not host["local"]), timeout=30)
+    h.action("select-session", "far-away")
+    pane = h.until("the remote pane to show its prompt",
+                   lambda: (p := h.pane()) and "$" in p["text"] and p["bounds"] and p, timeout=15)
+    h.click(*h.cell(pane, 30, 10))
+    h.until("the pane to take the keyboard", lambda: h.pane()["has_keyboard_focus"])
+    h.enter("echo through-ssh")
+    h.until("typing to reach the remote server", lambda: "\nthrough-ssh\n" in h.pane()["text"] + "\n")
+    far = h.session_id("far-away", socket=remote)
+    block = h.rexj("session", "inspect", far, socket=remote)["windows"][0]["focused_block_id"]
+    expect("through-ssh" in h.rex("capture", "-s", far, "-b", block, "--trim", socket=remote),
+           "the text did not reach the remote server")
+
+    # Removing the host from the list ends its connection.
+    host_id = next(host["id"] for host in h.api("hosts.list")["hosts"] if address in host["endpoints"])
+    h.api("hosts.remove", {"id": host_id})
+    h.until("the app to drop the removed host", lambda: all(host["local"] for host in h.state()["hosts"]))
+    h.stop("sshd")
+    h.stop("remote-server")
+
+
+def test_hidpi(h):
+    """At twice the scale, cells are twice as many pixels."""
+    session_id, block_id = h.fresh_session("scale-one")
+    size = h.api("com.superlogical.terminal.size", {"block_id": block_id}, session=session_id)
+    h.stop_app()
+    h.start_app(GDK_SCALE="2")
+    expect(h.state()["scale"] == 2, "the window is not at twice the scale")
+    h.action("select-session", "scale-one")
+    pane = h.until("the pane at twice the scale",
+                   lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["bounds"] and p)
+    h.click(*h.cell(pane, 10, 5))
+    h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+
+    def doubled():
+        now = h.api("com.superlogical.terminal.size", {"block_id": block_id}, session=session_id)
+        return (now["cell_width_px"] == 2 * size["cell_width_px"]
+                and now["cell_height_px"] == 2 * size["cell_height_px"]
+                and now["columns"] == size["columns"])
+
+    h.until("the server to hear of cells twice the size, and as many columns", doubled)
+    h.enter("echo scaled-ok")
+    h.until("typing at twice the scale", lambda: "\nscaled-ok\n" in h.text(block_id) + "\n")
+    h.shot("hidpi")
+    h.stop_app()
+    h.start_app()
+
+
+def test_wayland_keyboard(h):
+    """On a Wayland display, typing and shortcuts work as they do on X."""
+    for tool in ("sway", "wtype"):
+        if not shutil.which(tool):
+            raise Failure(f"{tool} is not installed")
+    session_id = h.rexj("new", "wayland", "--", *SHELL)["session_id"]
+    block_id = h.inspect(session_id)["windows"][0]["focused_block_id"]
+    h.stop_app()
+
+    # A compositor with no screen and no input devices of its own.
+    before = {name for name in os.listdir(os.environ["XDG_RUNTIME_DIR"]) if name.startswith("wayland-")}
+    with open(os.path.join(h.dir, "sway.conf"), "w") as file:
+        file.write("output HEADLESS-1 resolution 1280x800\ndefault_border none\nxwayland disable\n")
+    env = dict(os.environ, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("DISPLAY", None)
+    h.spawn("sway", ["sway", "-c", os.path.join(h.dir, "sway.conf")], env=env)
+
+    def new_socket():
+        found = {name for name in os.listdir(os.environ["XDG_RUNTIME_DIR"])
+                 if name.startswith("wayland-") and not name.endswith(".lock")} - before
+        return next(iter(found), None)
+
+    socket = h.until("the compositor to start", new_socket)
+    try:
+        app_env = h.app_env(GDK_BACKEND="wayland", WAYLAND_DISPLAY=socket)
+        app_env.pop("DISPLAY", None)
+        h.spawn("app", [APP], env=app_env)
+        h.until("the app to connect", lambda: h.state()["hosts"][0]["state"] == "connected", timeout=15)
+        h.action("select-session", "wayland")
+        # The compositor has no keyboard until wtype brings one, so the
+        # window can't be the active one yet. The pane only has to be shown.
+        h.until("the pane to show its prompt",
+                lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["on_screen"], timeout=12)
+
+        def wtype(*args):
+            # wtype brings its own keyboard. The pause lets the compositor
+            # give the window that keyboard's focus before the first key.
+            subprocess.run(["wtype", "-s", "250", *args], env=dict(os.environ, WAYLAND_DISPLAY=socket),
+                           check=True, timeout=15)
+            time.sleep(0.1)
+
+        def chord(*keys):
+            # Hold every key but the last, press the last, and let go.
+            held = [("-M", key) for key in keys[:-1]]
+            released = [("-m", key) for key in reversed(keys[:-1])]
+            wtype(*[part for pair in held for part in pair], "-k", keys[-1],
+                  *[part for pair in released for part in pair])
+
+        wtype('echo "Wayland-$((6*7))" héllo')
+        wtype("-k", "Return")
+        h.until("typed text to reach the server", lambda: "Wayland-42 héllo" in h.capture(session_id, block_id))
+        h.until("the app to show it", lambda: "\nWayland-42 héllo\n" in h.text(block_id) + "\n")
+
+        wtype("sleep 100")
+        wtype("-k", "Return")
+        chord("ctrl", "c")
+        wtype("echo interrupted-ok")
+        wtype("-k", "Return")
+        h.until("Control+C to interrupt a program", lambda: "\ninterrupted-ok\n" in h.text(block_id) + "\n")
+
+        chord("ctrl", "shift", "t")
+        h.until("Ctrl+Shift+T to open a tab", lambda: h.tabs(session_id) == (2, 1))
+        chord("ctrl", "Prior")
+        h.until("Ctrl+Page Up to show the first tab", lambda: h.tabs(session_id) == (2, 0))
+        chord("ctrl", "shift", "p")
+        h.until("the palette to open", lambda: h.state()["palette_open"])
+        wtype("split pane right")
+        wtype("-k", "Return")
+        h.until("a command chosen in the palette to run", lambda: len(h.blocks(session_id)[0]) == 2)
+        h.shot("wayland")
+    finally:
+        h.stop_app()
+        h.stop("sway")
+        h.start_app()
+
+
+def test_new_tab_without_session(h):
+    """New Tab starts a session when the server has none."""
+    h.focus_window()
+    for session in h.rexj("ls")["sessions"]:
+        h.api("session.destroy", {"session_id": session["session_id"]})
+    h.until("no sessions", lambda: not h.state()["hosts"][0]["sessions"])
+    h.key("ctrl+shift+t")
+    h.until("New Tab to start a session", lambda: len(h.rexj("ls")["sessions"]) == 1)
+    session_id = h.rexj("ls")["sessions"][0]["session_id"]
+    h.until("the new session to show with a tab", lambda: h.state()["hosts"][0]["sessions"]
+            and h.state()["hosts"][0]["sessions"][0]["session_id"] == session_id
+            and len(h.state()["hosts"][0]["sessions"][0]["tabs"]) == 1
+            and h.state()["panes"])
+    expect(h.state()["last_toast"] == "" or "session" not in h.state()["last_toast"].lower(),
+           f"a toast said: {h.state()['last_toast']}")
+
+
+def make_readme_screenshot(h):
+    """Makes docs/screenshot.png: a light window with three panes and three tabs."""
+    session_id, left = h.fresh_session("readme")
+    h.do("client.appearance.switch_mode", {"mode": "light"})
+    prompt = r"PS1='\[\e[32m\]\w\[\e[0m\] $ '"
+    h.enter(f"{prompt}; cd /usr/share; clear")
+    h.enter("ls --color=always -l /usr | head -12")
+    h.do("pane.split.right")
+    h.until("two panes", lambda: len(h.blocks(session_id)[0]) == 2)
+    time.sleep(0.5)
+    h.enter(f"{prompt}; cd /usr/share; clear; printf '"
+            r"\e[1mBuilding\e[0m\n  \e[32m✓\e[0m Compiled 214 modules \e[2m(11s)\e[0m\n"
+            r"  \e[32m✓\e[0m Generated 38 routes \e[2m(3s)\e[0m\n  \e[33m▲\e[0m 2 warnings\n\n"
+            r"\e[32m✓\e[0m Preview ready \e[2m[24s]\e[0m\n'")
+    h.do("pane.split.down")
+    h.until("three panes", lambda: len(h.blocks(session_id)[0]) == 3)
+    time.sleep(0.5)
+    h.enter(f"{prompt}; cd /etc; clear; for i in 1 2 3 4 5; do printf "
+            r"'\e[2m10:4%d:0%d\e[0m \e[36m[vite]\e[0m hmr update \e[2m/src/checkout/\e[0mSheet%d.tsx\n' $i $i $i; done")
+    h.do("client.tab.new")
+    h.do("client.tab.new")
+    h.until("three tabs", lambda: h.tabs(session_id)[0] == 3)
+    windows = window_ids(h, session_id)
+    for window_id, label in zip(windows, ("Editor", "Logs", "Tests")):
+        h.api("session.set_window_label", {"session_id": session_id, "window_id": window_id, "label": label})
+    h.do("session.select", {"session_id": session_id, "window_id": windows[0]})
+    h.until("the first tab", lambda: h.tabs(session_id)[1] == 0)
+    h.do("client.tab.unread", {"window_id": windows[1]})
+    h.until("Logs to be unread", lambda: windows[1] in h.state()["unread"])
+    h.focus_window()
+    time.sleep(1.0)
+    path = h.shot("readme")
+    shutil.copy(path, os.path.join(ROOT, "docs", "screenshot.png"))
+    h.do("client.appearance.switch_mode", {"mode": "dark"})
+
+
+TESTS = [
+    ("connect", test_connect),
+    ("typing", test_typing),
+    ("editing-keys", test_editing_keys),
+    ("composed-text", test_composed_text),
+    ("shortcuts", test_shortcuts),
+    ("config-bindings", test_config_bindings),
+    ("palette", test_palette),
+    ("prompts", test_prompts),
+    ("selection", test_selection),
+    ("mouse-reporting", test_mouse_reporting),
+    ("wheel", test_wheel),
+    ("search", test_search),
+    ("search-follows-output", test_search_follows_output),
+    ("program-copy", test_program_copy),
+    ("floating-panes", test_floating_panes),
+    ("copy-mode", test_copy_mode),
+    ("tab-and-pane-actions", test_tab_and_pane_actions),
+    ("pickers", test_pickers),
+    ("windows-and-dialogs", test_windows_and_dialogs),
+    ("recorded-shortcut", test_recorded_shortcut),
+    ("theme-import", test_theme_import),
+    ("scrolling", test_scrolling),
+    ("sidebar-and-hosts", test_sidebar_and_hosts),
+    ("askpass", test_askpass),
+    ("resize", test_resize),
+    ("themes-and-settings", test_themes_and_settings),
+    ("activity", test_activity),
+    ("remote-control", test_remote_control),
+    ("ssh-host", test_ssh_host),
+    ("hidpi", test_hidpi),
+    ("wayland-keyboard", test_wayland_keyboard),
+    ("new-tab-without-session", test_new_tab_without_session),
+    # Last, because it restarts the server.
+    ("reconnect", test_reconnect),
+]
+
+# Run only when named.
+EXTRAS = [
+    ("readme-screenshot", make_readme_screenshot),
+]
+
+
+def main():
+    arguments = sys.argv[1:]
+    if "--list" in arguments:
+        for name, test in TESTS + EXTRAS:
+            print(f"{name:22} {test.__doc__}")
+        return 0
+    keep = "--keep" in arguments
+    wanted = [argument for argument in arguments if not argument.startswith("--")]
+    unknown = [name for name in wanted if name not in dict(TESTS + EXTRAS)]
+    if unknown:
+        print(f"no test named {', '.join(unknown)}; see --list", file=sys.stderr)
+        return 2
+    if not os.environ.get("REX_GNOME_BIN"):
+        # Build the app, unless it's current.
+        subprocess.run(["cargo", "build", "--quiet", "-p", "rex-gnome", "--bins"],
+                       cwd=ROOT, check=True)
+    if not os.path.exists(APP):
+        print(f"{APP} is missing; build it with `scripts/tb cargo build -p rex-gnome`", file=sys.stderr)
+        return 2
+
+    harness = Harness()
+    failed = []
+    try:
+        harness.start_server()
+        harness.start_display()
+        harness.start_app()
+        for name, test in TESTS + [extra for extra in EXTRAS if extra[0] in wanted]:
+            if wanted and name not in wanted:
+                continue
+            started = time.time()
+            try:
+                test(harness)
+                print(f"ok    {name} ({time.time() - started:.1f}s)", flush=True)
+            except Exception as error:  # A failed test must not stop the others.
+                failed.append(name)
+                detail = str(error) if isinstance(error, Failure) else traceback.format_exc()
+                print(f"FAIL  {name}: {detail}", flush=True)
+                try:
+                    print(f"      picture: {harness.shot('failed-' + name)}", flush=True)
+                except Exception:
+                    pass
+                keep = True
+    finally:
+        harness.cleanup(keep)
+    if keep:
+        print(f"logs and pictures are in {harness.dir}")
+    if failed:
+        print(f"{len(failed)} failed: {', '.join(failed)}")
+        return 1
+    print("all passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

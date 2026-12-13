@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Real input on a GNOME Wayland desktop, for checking the app by hand.
+
+Sends pointer and keyboard events through org.gnome.Mutter.RemoteDesktop,
+the service GNOME's own remote desktop uses, so they go through the
+compositor like a person's. It moves the real pointer and types into
+whatever has the focus: use it only on your own desktop.
+
+Positions are logical pixels on the primary monitor. Each argument is a
+step:
+  move X Y            pointer to X,Y
+  down / up           left button
+  click X Y           left click; dclick X Y double-clicks, mclick X Y
+                      middle-clicks
+  drag X1 Y1 X2 Y2    press, move in steps, release
+  key NAME            a key by keysym name (Return, Escape, slash, ...)
+  combo A+B           hold the first keys, press the last
+  type TEXT           printable ASCII, newlines as Return
+  shot FILE.png       a picture of the monitor
+  sleep SECONDS
+
+The first move of a run may not reach the app under the pointer: move
+near the target, then onto it.
+"""
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+BTN_LEFT = 272
+KEYSYMS = {
+    "Return": 0xFF0D, "Escape": 0xFF1B, "Tab": 0xFF09, "BackSpace": 0xFF08,
+    "Up": 0xFF52, "Down": 0xFF54, "Left": 0xFF51, "Right": 0xFF53,
+    "ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB,
+    "space": 0x20, "slash": 0x2F, "question": 0x3F,
+}
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+
+def primary_monitor():
+    """The primary monitor's connector and scale, from Mutter."""
+    state = bus.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                          "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None, None, 0, 5000,
+                          None).unpack()
+    logical = state[2]
+    chosen = next((monitor for monitor in logical if monitor[4]), logical[0])
+    return chosen[5][0][0], chosen[2]
+
+
+CONNECTOR, SCALE = primary_monitor()
+
+
+def call(dest, path, iface, method, args=None, reply="()"):
+    return bus.call_sync(dest, path, iface, method, args, GLib.VariantType(reply), 0, 5000, None)
+
+
+rd = call("org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop",
+          "org.gnome.Mutter.RemoteDesktop", "CreateSession", None, "(o)").unpack()[0]
+RDS = "org.gnome.Mutter.RemoteDesktop.Session"
+sid = bus.call_sync("org.gnome.Mutter.RemoteDesktop", rd, "org.freedesktop.DBus.Properties", "Get",
+                    GLib.Variant("(ss)", (RDS, "SessionId")), GLib.VariantType("(v)"), 0, 5000,
+                    None).unpack()[0]
+sc = call("org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast",
+          "CreateSession", GLib.Variant("(a{sv})", ({"remote-desktop-session-id": GLib.Variant("s", sid)},)),
+          "(o)").unpack()[0]
+stream = call("org.gnome.Mutter.ScreenCast", sc, "org.gnome.Mutter.ScreenCast.Session", "RecordMonitor",
+              GLib.Variant("(sa{sv})", (CONNECTOR, {"cursor-mode": GLib.Variant("u", 1)})), "(o)").unpack()[0]
+NODE = []
+bus.signal_subscribe("org.gnome.Mutter.ScreenCast", "org.gnome.Mutter.ScreenCast.Stream",
+                     "PipeWireStreamAdded", stream, None, 0,
+                     lambda *a: NODE.append(a[5].unpack()[0]))
+call("org.gnome.Mutter.RemoteDesktop", rd, RDS, "Start")
+ctx = GLib.MainContext.default()
+deadline = time.time() + 3
+while not NODE and time.time() < deadline:
+    ctx.iteration(False)
+    time.sleep(0.01)
+time.sleep(0.2)
+
+
+def shot(path):
+    subprocess.run(["gst-launch-1.0", "-q", "pipewiresrc", f"path={NODE[0]}", "always-copy=true",
+                    "num-buffers=3", "!", "videoconvert", "!", "pngenc", "snapshot=true", "!",
+                    "filesink", f"location={path}"], check=True, timeout=15)
+
+
+def rdcall(method, fmt, *args):
+    call("org.gnome.Mutter.RemoteDesktop", rd, RDS, method, GLib.Variant(fmt, args))
+
+
+def move(x, y):
+    rdcall("NotifyPointerMotionAbsolute", "(sdd)", stream, x * SCALE, y * SCALE)
+    time.sleep(0.02)
+
+
+def button(state, code=BTN_LEFT):
+    rdcall("NotifyPointerButton", "(ib)", code, state)
+    time.sleep(0.05)
+
+
+def keysym(sym, state):
+    rdcall("NotifyKeyboardKeysym", "(ub)", sym, state)
+    time.sleep(0.02)
+
+
+def sym_of(name):
+    return KEYSYMS.get(name, ord(name) if len(name) == 1 else None)
+
+
+try:
+    args = sys.argv[1:]
+    while args:
+        op = args.pop(0)
+        if op == "move":
+            move(float(args.pop(0)), float(args.pop(0)))
+        elif op == "down":
+            button(True)
+        elif op == "up":
+            button(False)
+        elif op == "click":
+            move(float(args.pop(0)), float(args.pop(0)))
+            button(True)
+            button(False)
+        elif op == "dclick":
+            move(float(args.pop(0)), float(args.pop(0)))
+            for _ in range(2):
+                button(True)
+                button(False)
+        elif op == "mclick":
+            move(float(args.pop(0)), float(args.pop(0)))
+            button(True, 274)
+            button(False, 274)
+        elif op == "drag":
+            x1, y1, x2, y2 = (float(args.pop(0)) for _ in range(4))
+            move(x1, y1)
+            button(True)
+            steps = 20
+            for i in range(1, steps + 1):
+                move(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+                time.sleep(0.02)
+            time.sleep(0.1)
+            button(False)
+        elif op == "key":
+            sym = sym_of(args.pop(0))
+            keysym(sym, True)
+            keysym(sym, False)
+        elif op == "combo":
+            names = args.pop(0).split("+")
+            syms = [sym_of(n) for n in names]
+            for s in syms:
+                keysym(s, True)
+            for s in reversed(syms):
+                keysym(s, False)
+        elif op == "type":
+            for ch in args.pop(0):
+                if ch == "\n":
+                    keysym(KEYSYMS["Return"], True)
+                    keysym(KEYSYMS["Return"], False)
+                    continue
+                keysym(ord(ch), True)
+                keysym(ord(ch), False)
+                time.sleep(0.01)
+        elif op == "shot":
+            shot(args.pop(0))
+        elif op == "sleep":
+            time.sleep(float(args.pop(0)))
+        else:
+            raise SystemExit(f"unknown op {op}")
+finally:
+    call("org.gnome.Mutter.RemoteDesktop", rd, RDS, "Stop")

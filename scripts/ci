@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# What continuous integration runs: the checks a change has to pass. Run it
+# in the toolbox, or anywhere with Rust and the GTK development files:
+#
+#   scripts/tb scripts/ci
+#
+# It does not run scripts/gui-test, which needs a Rex server.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+scripts/bootstrap-deps.sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked -p rex-gnome
+
+# The shell scripts.
+if command -v shellcheck >/dev/null; then
+  mapfile -t shell_scripts < <(find scripts -maxdepth 1 -type f -exec grep -l -E '^#!.*(ba)?sh' {} +)
+  shellcheck "${shell_scripts[@]}"
+else
+  echo "skipped: shellcheck is not installed" >&2
+fi
+
+# The launcher and the software-center description. CI has both tools; a
+# machine without them skips the check.
+data=crates/rex-gnome/data
+if command -v desktop-file-validate >/dev/null; then
+  desktop-file-validate "$data/io.github.grikomsn.RexGnome.desktop"
+else
+  echo "skipped: desktop-file-validate is not installed" >&2
+fi
+if command -v appstreamcli >/dev/null; then
+  appstreamcli validate --no-net "$data/io.github.grikomsn.RexGnome.metainfo.xml"
+else
+  echo "skipped: appstreamcli is not installed" >&2
+fi

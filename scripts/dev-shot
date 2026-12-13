@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Saves a picture of the running app's window to the given PNG file.
+set -euo pipefail
+path=$(realpath -m "${1:?usage: dev-shot FILE.png}")
+gapplication action io.github.grikomsn.RexGnome screenshot "'$path'"
+for _ in $(seq 20); do [ -s "$path" ] && exit 0; sleep 0.1; done
+echo "no screenshot was written to $path" >&2
+exit 1

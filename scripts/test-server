@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs a private Rex server in the foreground, for tests: its own socket,
+# saved state, and configuration file, all in one directory. It never touches
+# your own server or sessions.
+#
+#   scripts/test-server [DIR]
+#
+# DIR defaults to $XDG_RUNTIME_DIR/rex-gnome-test, which keeps the socket's
+# path short. Talk to the server with
+#   rex -S unix://DIR/server.sock ls
+# and point the app at it with REX_SERVER=unix://DIR/server.sock.
+set -euo pipefail
+dir=${1:-${XDG_RUNTIME_DIR:-/tmp}/rex-gnome-test}
+mkdir -p "$dir/state"
+[ -f "$dir/init.lua" ] || : > "$dir/init.lua"
+
+# Inside a toolbox the host's rex is under /run/host.
+rex=$(command -v rex || true)
+[ -n "$rex" ] || rex=/run/host/usr/bin/rex
+
+exec "$rex" server run \
+  --listen "unix://$dir/server.sock" \
+  --state-dir "$dir/state" \
+  --config "$dir/init.lua" \
+  --log-level "${REX_TEST_LOG_LEVEL:-warn}"

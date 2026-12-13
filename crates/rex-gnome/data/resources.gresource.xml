@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/grikomsn/RexGnome">
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-split-right-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-split-down-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-zoom-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-session-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-float-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-dock-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-git-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-agent-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-repl-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-build-symbolic.svg</file>
+    <file preprocess="xml-stripblanks" alias="icons/scalable/apps/io.github.grikomsn.RexGnome.svg">icons/hicolor/scalable/apps/io.github.grikomsn.RexGnome.svg</file>
+  </gresource>
+</gresources>

@@ -1,0 +1,338 @@
+window.rex-window,
+window.rex-window .sidebar-pane {
+  background-color: @canvas@;
+  color: @text@;
+}
+
+/* The toolbar: session switcher, then tabs as pills in a tray. */
+
+.session-button {
+  padding: 2px 10px 2px 8px;
+  border-radius: 9px;
+}
+
+.session-name {
+  font-weight: 600;
+}
+
+.session-host {
+  font-size: 0.8em;
+  color: @text_secondary@;
+}
+
+.tab-tray {
+  background-color: @tray@;
+  border-radius: 17px;
+  padding: 2px;
+}
+
+.tab-tray button.tab {
+  min-height: 30px;
+  padding: 0 4px 0 10px;
+  border-radius: 15px;
+  font-weight: normal;
+  color: @tab_text@;
+  background: none;
+  box-shadow: none;
+}
+
+.tab-tray button.tab:hover {
+  background-color: @hover@;
+}
+
+.tab-tray button.tab.active {
+  color: @text@;
+  background-color: @tab_selected@;
+  box-shadow:
+    0 0 0 1px @tab_outline@,
+    0 1px 3px rgba(0, 0, 0, 0.15);
+}
+
+.tab-icon {
+  -gtk-icon-size: 14px;
+  opacity: 0.75;
+}
+
+.tab-close {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 10px;
+  -gtk-icon-size: 12px;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab.active .tab-close {
+  opacity: 0.6;
+}
+
+.tab .tab-close:hover {
+  opacity: 1;
+}
+
+.status-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 4px;
+  background-color: @accent@;
+}
+
+.status-dot.done {
+  background-color: @success@;
+}
+
+.status-dot.blocked {
+  background-color: @warning@;
+}
+
+.status-dot.error {
+  background-color: @danger@;
+}
+
+/* Panes: rounded cards with a header above the terminal. */
+
+.pane {
+  background-color: @pane@;
+  border: 1px solid @pane_border@;
+  border-radius: 10px;
+}
+
+.pane.focused {
+  border-color: @pane_border_focused@;
+}
+
+.pane.floating {
+  border-color: @pane_border_focused@;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28);
+}
+
+.floating-chips {
+  margin: 10px 14px;
+}
+
+.floating-chip {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 1px solid @pane_border_focused@;
+  background-color: @tab_selected@;
+  color: @text@;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.pane:not(.focused) > overlay,
+.pane:not(.focused) > .pane-header {
+  opacity: @inactive_opacity@;
+}
+
+/* The find bar, over the top right corner of a pane's terminal. */
+
+.find-bar {
+  margin: 6px 10px;
+  padding: 4px 4px 4px 8px;
+  background-color: @raised@;
+  border: 1px solid @stroke@;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.find-bar entry {
+  min-height: 26px;
+  background: none;
+  outline: none;
+  box-shadow: none;
+  border: none;
+}
+
+.find-bar .find-count {
+  font-size: 0.9em;
+  color: @text_secondary@;
+}
+
+.find-bar button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  -gtk-icon-size: 14px;
+}
+
+/* A dot on the Activity button when a program needs the user. */
+
+.attention-dot {
+  min-width: 7px;
+  min-height: 7px;
+  margin: 6px;
+  border-radius: 4px;
+  background-color: @warning@;
+}
+
+.attention-dot.error {
+  background-color: @danger@;
+}
+
+.pane-header {
+  min-height: 36px;
+  padding: 0 6px 0 10px;
+}
+
+.pane-icon {
+  -gtk-icon-size: 14px;
+  opacity: 0.8;
+}
+
+.pane-path {
+  color: @text_secondary@;
+}
+
+.pane-button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  color: @text_secondary@;
+  -gtk-icon-size: 14px;
+}
+
+/* The sidebar: hosts, sessions, and their tabs. */
+
+.sidebar-list {
+  background: none;
+  padding: 0 8px 8px;
+}
+
+.sidebar-list row {
+  padding: 0;
+  background: none;
+  outline: none;
+}
+
+.sidebar-host {
+  min-height: 25px;
+  padding: 4px 8px;
+  font-size: 0.92em;
+  font-weight: 500;
+}
+
+.sidebar-session {
+  padding: 10px 8px 3px;
+  font-size: 0.85em;
+  font-weight: 500;
+  color: @text_secondary@;
+}
+
+.sidebar-tab {
+  min-height: 30px;
+  margin: 1px 0;
+  padding: 0 10px;
+  border-radius: 15px;
+}
+
+.sidebar-list row:hover .sidebar-tab {
+  background-color: @hover@;
+}
+
+.sidebar-list row .sidebar-tab.active {
+  background-color: @tab_selected@;
+  box-shadow: 0 0 0 1px @tab_outline@;
+}
+
+.sidebar-action {
+  color: @text_secondary@;
+}
+
+/* The command palette. */
+
+.palette {
+  min-width: 420px;
+  padding: 6px;
+  background-color: @raised@;
+  border: 1px solid @stroke@;
+  border-radius: 16px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+}
+
+.palette-title {
+  padding: 4px 8px 6px;
+  font-weight: 600;
+}
+
+.palette-entry {
+  min-height: 34px;
+  background-color: @control@;
+  border-radius: 10px;
+  outline: none;
+  box-shadow: none;
+}
+
+.palette-list {
+  margin-top: 6px;
+  background: none;
+}
+
+.palette-list row {
+  padding: 0;
+  border-radius: 8px;
+}
+
+.palette-list row:selected {
+  background-color: @highlight@;
+  color: #ffffff;
+}
+
+.palette-row {
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+.palette-heading {
+  padding: 6px 10px 2px;
+  font-size: 0.85em;
+  font-weight: 500;
+  color: @text_secondary@;
+}
+
+.palette-list row:selected .palette-heading {
+  color: inherit;
+}
+
+.palette-shortcut {
+  font-size: 0.9em;
+  opacity: 0.65;
+}
+
+.tab-spinner {
+  min-width: 12px;
+  min-height: 12px;
+}
+
+.tab-muted {
+  -gtk-icon-size: 12px;
+  opacity: 0.6;
+}
+
+.status-dot.unread {
+  background-color: @accent@;
+}
+
+.tab-preview {
+  font-family: monospace;
+  font-size: 0.85em;
+}
+
+.sidebar-filter {
+  margin: 0 8px 6px;
+}
+
+.palette-footer {
+  padding: 6px 14px 8px;
+  font-size: 0.8em;
+  color: @text_secondary@;
+  border-top: 1px solid @stroke@;
+}
+
+.tab.dragging,
+.sidebar-list row.dragging {
+  opacity: 0.6;
+}

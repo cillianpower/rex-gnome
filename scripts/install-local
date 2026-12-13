@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Builds a release and installs it for this account: the binary in
+# ~/.local/bin, and a launcher and icon under ~/.local/share. Run it again to
+# update. To remove the app, delete the four files it prints.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+data="$root/crates/rex-gnome/data"
+id=io.github.grikomsn.RexGnome
+share=${XDG_DATA_HOME:-$HOME/.local/share}
+
+"$root/scripts/tb" cargo build --release -p rex-gnome
+
+install -Dm755 "$root/target/release/rex-gnome" "$HOME/.local/bin/rex-gnome"
+install -Dm644 "$data/$id.desktop" "$share/applications/$id.desktop"
+install -Dm644 "$data/$id.metainfo.xml" "$share/metainfo/$id.metainfo.xml"
+install -Dm644 "$data/icons/hicolor/scalable/apps/$id.svg" "$share/icons/hicolor/scalable/apps/$id.svg"
+# The launcher finds the binary by its full path, whatever PATH the desktop has.
+sed -i "s|^Exec=rex-gnome|Exec=$HOME/.local/bin/rex-gnome|" "$share/applications/$id.desktop"
+update-desktop-database "$share/applications" 2>/dev/null || true
+gtk-update-icon-cache -q -t "$share/icons/hicolor" 2>/dev/null || true
+
+printf 'Installed:\n  %s\n  %s\n  %s\n  %s\n' \
+  "$HOME/.local/bin/rex-gnome" \
+  "$share/applications/$id.desktop" \
+  "$share/metainfo/$id.metainfo.xml" \
+  "$share/icons/hicolor/scalable/apps/$id.svg"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rex for GNOME
+GenericName=Terminal Multiplexer
+Comment=Unofficial client for the Rex terminal multiplexer
+Exec=rex-gnome
+Icon=io.github.grikomsn.RexGnome
+Terminal=false
+Categories=GNOME;GTK;System;TerminalEmulator;
+Keywords=terminal;shell;prompt;command;multiplexer;rex;
+StartupNotify=true

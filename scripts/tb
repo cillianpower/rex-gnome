@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs a command inside the rex-gnome toolbox, where the GTK development
+# packages live. On a host that has them installed, run commands directly.
+set -euo pipefail
+if [ -f /run/.toolboxenv ] || ! command -v toolbox >/dev/null; then
+  exec "$@"
+fi
+exec toolbox run -c "${REX_GNOME_TOOLBOX:-rex-gnome}" "$@"

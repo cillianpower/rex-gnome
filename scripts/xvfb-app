@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs a second copy of the app on a private X display, for tests that need
+# real key and pointer events. Nothing shows on the desktop. Drive it with
+# xdotool on the same display, and take pictures with
+#   gapplication action io.github.grikomsn.RexGnome.Test screenshot "'FILE'"
+# and stop it with
+#   gapplication action io.github.grikomsn.RexGnome.Test quit
+# Run it through scripts/tb, which has Xvfb and xdotool.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+display=${REX_GNOME_TEST_DISPLAY:-:99}
+size=${REX_GNOME_TEST_SIZE:-1280x800}
+
+Xvfb "$display" -screen 0 "${size}x24" -nolisten tcp &
+xvfb=$!
+trap 'kill "$xvfb" 2>/dev/null || true' EXIT
+for _ in $(seq 50); do
+  [ -e "/tmp/.X11-unix/X${display#:}" ] && break
+  sleep 0.1
+done
+
+unset WAYLAND_DISPLAY
+export DISPLAY=$display GDK_BACKEND=x11 GSK_RENDERER=cairo
+export REX_GNOME_APP_ID=io.github.grikomsn.RexGnome.Test
+# Set REX_GNOME_TEST_SCHEME to prefer-light or prefer-dark to pick the appearance.
+export ADW_DEBUG_COLOR_SCHEME=${REX_GNOME_TEST_SCHEME:-default}
+export RUST_LOG=${RUST_LOG:-warn,rex_gnome=debug} RUST_BACKTRACE=1
+"$root/target/debug/rex-gnome" "$@"

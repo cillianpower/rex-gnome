@@ -1,0 +1,20 @@
+[package]
+name = "ghostty-vt"
+description = "Safe bindings to the parts of libghostty-vt that a Rex client needs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+links = "ghostty-vt"
+
+[features]
+# Regenerates src/bindings.rs from the installed headers. Needs libclang.
+bindgen = ["dep:bindgen"]
+
+[dependencies]
+thiserror.workspace = true
+
+[build-dependencies]
+bindgen = { version = "0.73", optional = true }
