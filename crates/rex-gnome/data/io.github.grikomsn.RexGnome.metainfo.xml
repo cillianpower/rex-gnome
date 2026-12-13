@@ -41,6 +41,17 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.1" date="2026-12-13">
+      <description>
+        <p>Closes most gaps with Rex for Mac.</p>
+        <ul>
+          <li>Pick lists with more than one choice, hints for key sequences, and program progress in tabs.</li>
+          <li>Host names with no scheme, and accounts on a login server.</li>
+          <li>Settings with the sections of Rex for Mac, and 63 setting actions.</li>
+          <li>Right-click menus, file drop, tab layouts, pane styles, and sounds.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-13">
       <description>
         <p>The first release. It works with Rex server 1.0.</p>
