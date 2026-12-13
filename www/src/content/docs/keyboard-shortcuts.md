@@ -1,0 +1,68 @@
+---
+title: Keyboard Shortcuts
+description: The default keys of rex-gnome, how to change them, and how the app uses the key bindings in init.lua.
+---
+
+The default keys follow Ghostty on Linux. Where Ghostty has no key for an action, they follow Rex for Mac, with Ctrl+Shift in place of Command.
+
+## Default Keys
+
+| Action | Keys |
+| --- | --- |
+| Command palette | Ctrl+Shift+P |
+| Change session | Ctrl+Shift+K |
+| New session | Ctrl+Shift+N |
+| New tab | Ctrl+Shift+T |
+| Next tab, previous tab | Ctrl+Page Down, Ctrl+Page Up |
+| Go to tab 1 to 8, last tab | Alt+1 to Alt+8, Alt+9 |
+| Split right, split down | Ctrl+Shift+O, Ctrl+Shift+E |
+| Move focus | Ctrl+Alt+arrow |
+| Zoom pane | Ctrl+Shift+Enter |
+| Close pane | Ctrl+Shift+W |
+| Undo close | Ctrl+Shift+Z |
+| Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V |
+| Find | Ctrl+Shift+F |
+| Activity | Ctrl+Shift+A |
+| Show or hide the sidebar | Ctrl+Shift+B |
+| Font size | Ctrl+Plus, Ctrl+Minus, Ctrl+0 |
+| Settings | Ctrl+comma |
+| Full screen | F11 |
+| Go to Anything | Ctrl+Alt+P |
+| Go to Directory, Insert Path | Ctrl+Alt+G, Ctrl+Alt+I |
+| Copy mode | Ctrl+Shift+Space, then Vim keys |
+| Previous prompt, next prompt | Ctrl+Shift+Up, Ctrl+Shift+Down |
+| Scroll a page, or to the top or bottom | Shift+Page Up, Shift+Page Down, Shift+Home, Shift+End |
+| Move tab left, right | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down |
+| Move pane | Ctrl+Alt+Shift+arrow |
+| Float pane, minimize it | Ctrl+Alt+Enter, Ctrl+Alt+M |
+| New window | Ctrl+Alt+Shift+N |
+| Open a link | Ctrl+click |
+
+## Change a Key
+
+Select a command in the command palette and press Ctrl+Return. Then press the new keys.
+
+You can also use **Settings > Shortcuts**.
+
+## The Quick Terminal
+
+The quick terminal has no default key. To add one, open **GNOME Settings > Keyboard > Custom Shortcuts** and bind this command:
+
+```sh
+gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"
+```
+
+## Keys from init.lua
+
+The app reads key bindings from the server's [configuration file](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts), `init.lua`, the same as Rex's own apps. Key sequences, modes, Lua functions, and custom actions all work:
+
+```lua
+rex.bind("ctrl+shift+y", "client.tab.new")
+rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+shift+d", "pane.split", { direction = "down" })
+rex.unbind("ctrl+shift+e")
+```
+
+Action names match Rex for Mac where both apps do the same thing, so one file works with both.
+
+To list the actions of this app, run `rex -C CLIENT actions`.

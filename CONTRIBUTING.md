@@ -31,6 +31,24 @@ CI can't run `scripts/gui-test`, because it needs a Rex server. Run it yourself 
 
 To check a change on your own GNOME desktop with real input, run the app with `scripts/dev-run`. Then control it with `scripts/desktop-input`. The first lines of that script list the steps it can do.
 
+## The website
+
+The documentation website is in `www/`. It is an [Astro](https://astro.build) site. It needs Node.js 22 or later.
+
+```sh
+cd www
+npm ci
+npm run dev                        # the site, with live updates
+npm run build                      # the site and its search index, into www/dist/
+npm run preview                    # the built site, with search
+```
+
+- The pages are Markdown files in `www/src/content/docs`. `www/src/nav.mjs` lists them in the order of the sidebar.
+- The site shows `CHANGELOG.md`, `CONTRIBUTING.md`, `docs/mac-parity.md`, and `docs/protocol.md` as they are. Do not copy them into `www/`.
+- Some pages repeat a part of the README. When you change that part of the README, change the page too.
+
+The Pages workflow deploys the site to GitHub Pages on each push to `main` that changes it. It deploys the package repositories of the latest release with it, because a deploy replaces the whole site.
+
 ## Style
 
 - `cargo fmt` formats the code. `cargo clippy` must pass with no warnings.

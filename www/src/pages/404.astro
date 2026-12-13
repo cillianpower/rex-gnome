@@ -1,0 +1,8 @@
+---
+import Docs from '../layouts/Docs.astro';
+import { href } from '../nav.mjs';
+---
+
+<Docs title="Page not found" description="This page does not exist." slug="404" search={false}>
+  <p>This page does not exist. Go to <a href={href('')}>the first page</a>, or use the search.</p>
+</Docs>

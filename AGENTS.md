@@ -9,6 +9,7 @@ rex-gnome is an unofficial GTK 4 client for the Rex terminal multiplexer. The wo
 - Run `scripts/tb scripts/ci` before you finish a change. It runs format, clippy, tests, a release build, and file validators.
 - Run `scripts/tb scripts/gui-test` for each change that a person can see or touch. CI does not run it.
 - Run one GUI test with `scripts/tb scripts/gui-test <name>`. `--list` shows the names.
+- Run `npm run build` in `www/` for each change to the website, or to a Markdown file that it shows.
 - Fix all clippy warnings. CI uses `-D warnings`.
 - Keep the code buildable with Rust 1.92. CI checks this version.
 
@@ -36,6 +37,7 @@ rex-gnome is an unofficial GTK 4 client for the Rex terminal multiplexer. The wo
 - Do not use semicolons or em dashes in prose.
 - Keep commands, paths, and versions exact.
 - Update `README.md`, `CHANGELOG.md`, and `docs/mac-parity.md` when behavior changes.
+- Update the page in `www/src/content/docs` when you change the part of `README.md` that it repeats.
 
 ## Release
 

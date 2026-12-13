@@ -1,0 +1,33 @@
+---
+title: Hosts
+description: How rex-gnome finds the local Rex server, and how to add remote hosts over HTTPS and SSH.
+---
+
+A host is a machine that runs a Rex server. rex-gnome shows the sessions of the local server and of each remote host.
+
+## The Local Server
+
+The app connects to the local Rex server at `$XDG_RUNTIME_DIR/rex/server.sock`. To use another address, set `REX_SERVER` before you start the app.
+
+## Remote Hosts
+
+The app also connects to each host in the host list of the local server. All Rex clients on the machine share this list. Add a host with the `rex` command:
+
+```sh
+rex hosts add studio https://studio.example.ts.net
+rex hosts add devbox ssh://you@devbox
+```
+
+**Add Remote Host…** in the command palette does the same thing.
+
+In the session picker, sessions are in groups by host.
+
+## Hosts over SSH
+
+The app reaches an `ssh://` host through your own `ssh` program. It uses your keys, your agent, your `ssh_config`, and your `known_hosts`.
+
+When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
+
+## More from the Server
+
+Port forwarding and pairing a phone or tablet work through the `rex` command and the server. See the [Rex documentation](https://www.superlogical.com/rex/docs/linux/remote-access) for remote access to a server.

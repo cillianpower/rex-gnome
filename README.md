@@ -8,6 +8,8 @@ Rex is a terminal multiplexer by Superlogical. A Rex server runs your shells and
 
 This project is not affiliated with or endorsed by Superlogical.
 
+The [documentation](https://grikomsn.github.io/rex-gnome/) has more about each part of this page.
+
 ![The main window: three panes in a tab, with two more tabs](docs/screenshot.png)
 
 ## Install
@@ -40,7 +42,7 @@ rex-gnome needs GTK 4.18 and libadwaita 1.7 or later. Ubuntu 24.04 and other sys
 
 ### Install without the script
 
-- **Packages**: the [package repository page](https://grikomsn.github.io/rex-gnome/) shows how to add the apt, dnf, or apk repository yourself. It also lists the signing keys.
+- **Packages**: [Installation](https://grikomsn.github.io/rex-gnome/installation/) in the documentation shows how to add the apt, dnf, or apk repository yourself. It also lists the signing keys.
 - **Downloads**: each [release](https://github.com/grikomsn/rex-gnome/releases) has a `.deb`, an `.rpm`, an `.apk`, an Arch package, and tarballs for glibc and musl systems. `SHA256SUMS` lists their checksums.
 - **Source**: see [Build from source](#build-from-source).
 

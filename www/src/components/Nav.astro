@@ -1,0 +1,42 @@
+---
+import { getCollection } from 'astro:content';
+import { href, nav } from '../nav.mjs';
+
+interface Props {
+  current: string;
+  sections: { slug: string; text: string }[];
+}
+
+const { current, sections } = Astro.props;
+const docs = new Map((await getCollection('docs')).map((doc) => [doc.id, doc.data.title]));
+---
+
+<nav class="nav" aria-label="Pages">
+  {
+    nav.map((group) => (
+      <div>
+        {group.title && <h2>{group.title}</h2>}
+        <ul>
+          {group.items.map((item) => (
+            <li>
+              <a class="nav-link" href={href(item.slug)} aria-current={item.slug === current ? 'page' : undefined}>
+                {item.title ?? docs.get(item.doc)}
+              </a>
+              {item.slug === current && sections.length > 0 && (
+                <ul class="toc">
+                  {sections.map((section) => (
+                    <li>
+                      <a class="nav-link" href={`#${section.slug}`}>
+                        {section.text}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))
+  }
+</nav>

@@ -16,3 +16,11 @@ updates:
     groups:
       crates:
         update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /www
+    schedule:
+      interval: monthly
+    groups:
+      website:
+        patterns: ["*"]
