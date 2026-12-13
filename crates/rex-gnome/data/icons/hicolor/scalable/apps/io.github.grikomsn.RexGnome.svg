@@ -1,21 +1,78 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3d4350"/>
-      <stop offset="1" stop-color="#1c1f26"/>
+    <clipPath id="tile">
+      <rect x="12" y="12" width="104" height="104" rx="27"/>
+    </clipPath>
+    <linearGradient id="base" x1="0" y1="0.5" x2="1" y2="0.5">
+      <stop offset="0" stop-color="#b862f7"/>
+      <stop offset="0.55" stop-color="#ee6ab8"/>
+      <stop offset="1" stop-color="#ff7a62"/>
     </linearGradient>
+    <radialGradient id="orange" cx="0.72" cy="0.2" r="0.5">
+      <stop offset="0" stop-color="#ff7d1a"/>
+      <stop offset="0.5" stop-color="#ff7d1a" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ff7d1a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="yellow" cx="0.97" cy="0.03" r="0.42">
+      <stop offset="0" stop-color="#ffe14d"/>
+      <stop offset="0.45" stop-color="#ffc533" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#ffb020" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyan" cx="0.02" cy="0.92" r="0.4">
+      <stop offset="0" stop-color="#3fd0ff"/>
+      <stop offset="0.5" stop-color="#6aa8ff" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#8a7dff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet" cx="0.12" cy="0.38" r="0.5">
+      <stop offset="0" stop-color="#b45cf6"/>
+      <stop offset="1" stop-color="#b45cf6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pink" cx="0.7" cy="1" r="0.5">
+      <stop offset="0" stop-color="#e86be6"/>
+      <stop offset="1" stop-color="#e86be6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="0.3" stop-color="#fff" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0.85" y1="0.1" x2="0.15" y2="0.9">
+      <stop offset="0" stop-color="#fffaf4"/>
+      <stop offset="1" stop-color="#ecd6ff"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+    <!-- The track of a three-toed dinosaur and a cursor. Together they read as a shell prompt. -->
+    <g id="track">
+      <g transform="translate(33 57)">
+        <path d="M-9 0C-9-8-3-13 3-11 8-9 9-4 9 0 9 4 8 9 3 11-3 13-9 8-9 0Z"/>
+        <g transform="translate(2 0)">
+          <rect x="15" y="-6.5" width="25" height="13" rx="6.5"/>
+          <path d="M43.5-3.6 54 0 43.5 3.6Z"/>
+        </g>
+        <g transform="rotate(-40) scale(0.86)">
+          <rect x="15" y="-6.5" width="25" height="13" rx="6.5"/>
+          <path d="M43.5-3.6 54 0 43.5 3.6Z"/>
+        </g>
+        <g transform="rotate(40) scale(0.86)">
+          <rect x="15" y="-6.5" width="25" height="13" rx="6.5"/>
+          <path d="M43.5-3.6 54 0 43.5 3.6Z"/>
+        </g>
+      </g>
+      <rect x="79" y="84" width="22" height="8" rx="4"/>
+    </g>
   </defs>
-  <!-- A window holding three panes: one tall on the left, two stacked on the right. -->
-  <rect x="10" y="16" width="108" height="96" rx="18" fill="url(#frame)"/>
-  <rect x="18" y="24" width="50" height="80" rx="10" fill="#0d1117"/>
-  <rect x="74" y="24" width="36" height="37" rx="10" fill="#0d1117"/>
-  <rect x="74" y="67" width="36" height="37" rx="10" fill="#0d1117"/>
-  <!-- A prompt and a cursor in the focused pane. -->
-  <path d="M27 40l10 8-10 8" fill="none" stroke="#3fb950" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="42" y="39" width="9" height="18" rx="2" fill="#2f81f7"/>
-  <!-- Lines of output in the other panes. -->
-  <rect x="81" y="35" width="20" height="4" rx="2" fill="#6e7681"/>
-  <rect x="81" y="45" width="13" height="4" rx="2" fill="#6e7681"/>
-  <rect x="81" y="78" width="16" height="4" rx="2" fill="#d29922"/>
-  <rect x="81" y="88" width="21" height="4" rx="2" fill="#6e7681"/>
+  <!-- A tile with a blend of colors, in the manner of the Rex icon. The picture is this project's own. -->
+  <g clip-path="url(#tile)">
+    <rect x="12" y="12" width="104" height="104" fill="url(#base)"/>
+    <rect x="12" y="12" width="104" height="104" fill="url(#violet)"/>
+    <rect x="12" y="12" width="104" height="104" fill="url(#pink)"/>
+    <rect x="12" y="12" width="104" height="104" fill="url(#orange)"/>
+    <rect x="12" y="12" width="104" height="104" fill="url(#yellow)"/>
+    <rect x="12" y="12" width="104" height="104" fill="url(#cyan)"/>
+    <use href="#track" fill="#7a2fb8" opacity="0.35" filter="url(#soft)" transform="translate(-1.5 3)"/>
+  </g>
+  <rect x="12.75" y="12.75" width="102.5" height="102.5" rx="26.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <use href="#track" fill="url(#glyph)"/>
 </svg>
