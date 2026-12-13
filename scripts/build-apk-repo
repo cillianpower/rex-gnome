@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds the apk repository that GitHub Pages serves, from the .apk of a
+# release. The Pages workflow runs it in an alpine:3.22 container:
+#
+#   docker run --rm -e APK_KEY -v "$PWD:/src" -w /src alpine:3.22 \
+#     sh scripts/build-apk-repo APK_FILE VERSION OUT_DIR
+#
+# APK_KEY holds the RSA private key that signs the index. Without it, the
+# index is unsigned.
+set -eu
+apk_file=$1
+version=$2
+out=$3
+root=$(pwd)
+apk add --no-cache abuild >/dev/null
+
+# apk finds a package in a repository by the name NAME-VERSION-rRELEASE.apk.
+mkdir -p "$out/x86_64"
+cp "$apk_file" "$out/x86_64/rex-gnome-$version-r1.apk"
+cd "$out/x86_64"
+if [ -n "${APK_KEY:-}" ]; then
+  keydir=$(mktemp -d)
+  printf '%s\n' "$APK_KEY" >"$keydir/rex-gnome.rsa"
+  # Trust the public key from the repository. Then the index step also checks
+  # that the package signature matches the key that users get.
+  cp "$root/packaging/keys/rex-gnome.rsa.pub" /etc/apk/keys/rex-gnome.rsa.pub
+  apk index --no-warnings --rewrite-arch x86_64 -o APKINDEX.tar.gz ./*.apk
+  abuild-sign -k "$keydir/rex-gnome.rsa" -p rex-gnome.rsa.pub APKINDEX.tar.gz
+  rm -rf "$keydir"
+else
+  apk index --allow-untrusted --no-warnings --rewrite-arch x86_64 -o APKINDEX.tar.gz ./*.apk
+fi

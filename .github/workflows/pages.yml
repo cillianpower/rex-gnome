@@ -1,0 +1,170 @@
+name: Pages
+
+# Builds everything that GitHub Pages serves, and deploys it: the website
+# from www/, the install script, the signing keys, and the package
+# repositories of the latest release.
+#
+# A deploy replaces the whole site. So this workflow builds all of it each
+# time, and it also runs after each release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - www/**
+      - docs/**
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - crates/rex-gnome/data/icons/**
+      - packaging/keys/**
+      - scripts/install.sh
+      - scripts/build-repos
+      - scripts/build-apk-repo
+      - .github/workflows/pages.yml
+  pull_request:
+    paths:
+      - www/**
+      - docs/**
+      - CHANGELOG.md
+      - CONTRIBUTING.md
+      - crates/rex-gnome/data/icons/**
+      - packaging/keys/**
+      - scripts/install.sh
+      - scripts/build-repos
+      - scripts/build-apk-repo
+      - .github/workflows/pages.yml
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # This job runs code from npm, so it has no secrets.
+  www:
+    name: Website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: www
+    steps:
+      # Actions are pinned to a commit. The comment names its release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: www/package-lock.json
+
+      - run: npm ci --ignore-scripts
+
+      - run: npm run build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: www
+          path: www/dist/
+          if-no-files-found: error
+
+  repos:
+    name: Package repositories
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the packages of the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          # Before the first release, the site has no repositories.
+          if tag=$(gh release view --json tagName --jq .tagName 2>/dev/null); then
+            gh release download "$tag" --dir release --pattern '*.deb' --pattern '*.rpm' --pattern '*.apk'
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install repository tools
+        if: steps.release.outputs.version
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c
+
+      - name: Import the signing key
+        if: steps.release.outputs.version
+        env:
+          GPG_KEY: ${{ secrets.PACKAGES_GPG_PRIVATE_KEY }}
+        run: printf '%s\n' "$GPG_KEY" | gpg --batch --import
+
+      - name: Build the apk repository in Alpine 3.22
+        if: steps.release.outputs.version
+        env:
+          APK_KEY: ${{ secrets.APK_PRIVATE_KEY }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          apk=$(ls release/*.apk)
+          docker run --rm -e APK_KEY -v "$PWD:/src" -w /src alpine:3.22 \
+            sh scripts/build-apk-repo "$apk" "$VERSION" apk-repo
+
+      - name: Build the apt and dnf repositories
+        if: steps.release.outputs.version
+        run: scripts/build-repos release apk-repo repos
+
+      - name: Copy the install script and the keys
+        if: ${{ !steps.release.outputs.version }}
+        run: |
+          mkdir repos
+          cp scripts/install.sh packaging/keys/rex-gnome-packages.asc packaging/keys/rex-gnome.rsa.pub repos/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repos
+          path: repos/
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request'
+    needs: [www, repos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Put the website and the repositories together
+        run: |
+          # The addresses of the repositories are in use on people's
+          # systems, so a page of the website must not take one of them.
+          for name in apt rpm apk install.sh rex-gnome-packages.asc rex-gnome.rsa.pub; do
+            if [ -e "artifacts/www/$name" ]; then
+              echo "www/ makes /$name, which is an address of the package repositories" >&2
+              exit 1
+            fi
+          done
+          mkdir site
+          cp -R artifacts/repos/. site/
+          cp -R artifacts/www/. site/
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
