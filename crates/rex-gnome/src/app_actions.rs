@@ -92,13 +92,29 @@ impl App {
                     Value::Null
                 })
             }
-            "client.tab_style.toggle" => self.run_action("client.sidebar.toggle", &Value::Null),
+            // Tabs above the panes, or in the sidebar.
+            "client.tab_style.toggle" => {
+                let sidebar = ["left", "right"].contains(&self.settings.borrow().toolbar_layout.as_str());
+                let layout = if sidebar { "above" } else { "left" };
+                self.run_action("client.setting.interface.toolbar.layout", &json!({"value": layout}))
+            }
             "client.toolbar.reveal" => {
                 self.window.present();
+                self.reveal_toolbar();
                 done
             }
             "client.pane_header.reveal" => {
                 self.reveal_pane_headers();
+                done
+            }
+            "client.sidebar.host_filter" => {
+                let flag = |name: &str| args.get(name).and_then(Value::as_bool);
+                if let Some(online_only) = flag("online_only") {
+                    self.set_online_hosts_only(online_only);
+                }
+                if let Some(host) = text("host") {
+                    self.set_host_shown(host, flag("shown").unwrap_or(true));
+                }
                 done
             }
             "client.sidebar.filter.focus" => {
@@ -242,6 +258,9 @@ impl App {
                     text.push_str(&format!("  Address: {endpoint}\n"));
                 }
                 text.push_str(&format!("  Sessions: {}\n", host.sessions().len()));
+                for problem in host.keymap_problems() {
+                    text.push_str(&format!("  Key bindings: {problem}\n"));
+                }
                 let Some(client) = host.client() else {
                     continue;
                 };
@@ -301,18 +320,14 @@ impl App {
 
     /// Shows pane headers for a few seconds when the settings hide them.
     fn reveal_pane_headers(self: &Rc<Self>) {
-        if self.settings.borrow().pane_headers {
-            return;
-        }
         for pane in self.panes.borrow().values() {
-            pane.set_header_visible(true);
+            pane.reveal_header(true);
         }
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_secs(3), move || {
             if let Some(app) = weak.upgrade() {
-                let visible = app.settings.borrow().pane_headers;
                 for pane in app.panes.borrow().values() {
-                    pane.set_header_visible(visible);
+                    pane.reveal_header(false);
                 }
             }
         });
@@ -469,9 +484,37 @@ fn toggle_quick_terminal(from: &Rc<App>) {
     let quick = app::open_window(&application);
     quick.quick_terminal.set(true);
     quick.window.set_title(Some("Quick Terminal"));
-    quick.window.set_default_size(900, 420);
+    // A part of the screen, as the settings say.
+    let (width, height) = {
+        let settings = quick.settings.borrow();
+        let screen = gtk::gdk::Display::default()
+            .and_then(|display| display.monitors().item(0))
+            .and_downcast::<gtk::gdk::Monitor>()
+            .map(|monitor| monitor.geometry());
+        match screen {
+            Some(screen) => (
+                (f64::from(screen.width()) * settings.quick_width / 100.0) as i32,
+                (f64::from(screen.height()) * settings.quick_height / 100.0) as i32,
+            ),
+            None => (900, 420),
+        }
+    };
+    quick.window.set_default_size(width.max(400), height.max(200));
     quick.split.set_show_sidebar(false);
     quick.window.present();
+    // It hides when another window takes the keyboard, if the settings
+    // say so.
+    quick.window.connect_is_active_notify({
+        let weak = Rc::downgrade(&quick);
+        move |window| {
+            let Some(quick) = weak.upgrade() else {
+                return;
+            };
+            if !window.is_active() && window.is_visible() && quick.settings.borrow().quick_hide_on_blur {
+                window.set_visible(false);
+            }
+        }
+    });
     // Show the quick session once the server has listed its sessions.
     let weak = Rc::downgrade(&quick);
     let tries = std::cell::Cell::new(0);
@@ -480,7 +523,19 @@ fn toggle_quick_terminal(from: &Rc<App>) {
             return glib::ControlFlow::Break;
         };
         tries.set(tries.get() + 1);
-        let Some(host) = quick.local_host() else {
+        // The host the settings name, by its label, or else this computer.
+        let wanted = quick.settings.borrow().quick_host.trim().to_owned();
+        let named = quick
+            .hosts
+            .borrow()
+            .iter()
+            .find(|host| !wanted.is_empty() && host.label == wanted)
+            .cloned();
+        if named.is_none() && !wanted.is_empty() && tries.get() < 30 {
+            // The local server's host list may not have arrived yet.
+            return glib::ControlFlow::Continue;
+        }
+        let Some(host) = named.or_else(|| quick.local_host()) else {
             return glib::ControlFlow::Break;
         };
         if host.state() != ConnectionState::Connected {

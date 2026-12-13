@@ -27,9 +27,11 @@ such as a server's Tailscale address, and the same two paths work there as
 
 ## What the client does
 
-1. **Connect.** Send `hello` with `api_revision` 31 and the client's kind,
-   platform, name, and version. Keep the welcome's `reconnect_token` to
-   continue the same client after a dropped connection.
+1. **Connect.** Send `hello` with `api_revision` 37, `api_min_revision` 31,
+   and the client's kind, platform, name, version, and label. The welcome's
+   `api_revision` is the one the server chose for the connection. Keep the
+   welcome's `reconnect_token` to continue the same client after a dropped
+   connection.
 2. **Bootstrap.** Call `session.list`, then `session.bootstrap` with
    `event_scope: "all"` and every session ID. The client is then attached to
    every session, as Rex for Mac is, so the sidebar can list their tabs.
@@ -119,6 +121,31 @@ resolved bindings, and `actions.rs` the actions and default keys.
 - The nonce in a stream's `rex1;` messages is compared as the decimal digits
   the server wrote, so `rex1;042;` doesn't match the nonce 42.
 
+## Addresses
+
+A person can type a host name with no scheme. `Endpoint::candidates` gives
+the addresses to try, in the order the `rex` command uses:
+
+| Typed | Tried |
+| --- | --- |
+| `build.example.ts.net` | HTTPS on port 443, HTTPS on port 7297, HTTP on port 7297 |
+| `10.0.0.5:9000` | HTTPS on port 9000, HTTP on port 9000 |
+| An address with a scheme | That address only |
+
+The app keeps the first address that answers. Each attempt has 10 seconds.
+
+## Revisions
+
+The crate was written against API revisions 31 and 37. One request differs
+between them. A close that Undo Close can take back sends `undoable: true`
+in revision 31, and `undoable_for_secs` with a number of seconds in revision
+37. `ControlClient::add_undo` writes the field for the connection's
+revision. `block.close`, `session.close_window`, and `session.destroy` take
+it.
+
+A server that chooses a revision from 32 to 36 gets the revision 31 field.
+Its own description says which field it takes.
+
 ## Hosts over SSH
 
 A host with an `ssh://` address is reached without a new protocol. The app
@@ -203,10 +230,29 @@ A window's default label is `Window ` and the last eight hex digits of its
 ID. Rex for Mac shows the program and its directory for such a window
 instead, and so does this client.
 
+### A login server takes the account as a subprotocol
+
+The address `https://root@build.example.ts.net` asks a login server for the
+account `root`. The account does not go in the request's address or in a
+header of its own. The `rex` command offers a second WebSocket subprotocol,
+`rex.as.` and the account's name:
+
+```
+Sec-WebSocket-Protocol: rex.control.v1,rex.as.root
+```
+
+The data connection does the same, as `rex.data.terminal.v1,rex.as.root`.
+This was read from a request of `rex` 1.0.1. It was not tried against a
+login server.
+
 ## Easy to miss
 
 These are documented, but cost time when missed.
 
+- `client.keymap` returns `diagnostics`: the problems in the key bindings,
+  each with a `message` that is ready to show and often a `source` such as
+  `init.lua:22`. The app shows the first one in a toast when the list
+  changes, and all of them in Diagnostics.
 - `terminal.resize` takes `columns` and `rows`. The `resize` message in the
   stream says `cols` and `rows`.
 - A data connection is one per client and block. A second one is refused with

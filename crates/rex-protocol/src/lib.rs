@@ -26,7 +26,7 @@ pub use endpoint::Endpoint;
 pub use events::{BlockEvent, Event, SessionEvent};
 
 /// The newest control API revision this crate was written against.
-pub const API_REVISION: u32 = 31;
+pub const API_REVISION: u32 = 37;
 
 /// The oldest control API revision whose message shapes this crate accepts.
 pub const API_MIN_REVISION: u32 = 31;

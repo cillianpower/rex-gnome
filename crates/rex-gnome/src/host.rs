@@ -25,6 +25,7 @@ use crate::ssh::{self, SshTarget, Tunnel};
 
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a program in a terminal says it is doing, from OSC 7501.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +37,11 @@ pub struct ProgramStatus {
     pub app: String,
     /// A short label for what the status is about, or empty.
     pub title: String,
+    /// What a blocked program waits for: `permission`, `question`, or
+    /// `auth`. Empty if it didn't say.
+    pub kind: String,
+    /// How far along the work is, from 0 to 100, if the program said.
+    pub progress: Option<u8>,
 }
 
 impl ProgramStatus {
@@ -72,6 +78,12 @@ impl BlockMeta {
             .filter(|status| status.urgency() > 0)
             .max_by_key(|status| status.urgency())
     }
+
+    /// The most urgent status, or one that says the program is idle.
+    pub fn status_or_idle(&self) -> Option<&ProgramStatus> {
+        self.status()
+            .or_else(|| self.statuses.values().find(|status| status.state == "idle"))
+    }
 }
 
 /// A session and the client's copy of its view.
@@ -96,6 +108,13 @@ impl Session {
     /// The name to show for a window: its label if a person chose one, else
     /// what its focused terminal is running and where.
     pub fn window_title(&self, window: &WindowView) -> String {
+        self.window_title_with(window, true)
+    }
+
+    /// The name to show for a window. Unless `prefer_generated` is set, a
+    /// title that a program in the terminal set comes before the program's
+    /// name and directory.
+    pub fn window_title_with(&self, window: &WindowView, prefer_generated: bool) -> String {
         if !is_default_window_label(&window.label) {
             return window.label.clone();
         }
@@ -106,6 +125,9 @@ impl Session {
         let Some(meta) = block_id.and_then(|block_id| self.blocks.get(block_id)) else {
             return window.label.clone();
         };
+        if !prefer_generated && !meta.title.is_empty() {
+            return meta.title.clone();
+        }
         match (meta.process.is_empty(), meta.pwd.is_empty()) {
             (false, false) => format!("{} {}", meta.process, display_path(&meta.pwd)),
             (false, true) => meta.process.clone(),
@@ -154,6 +176,8 @@ pub enum ConnectionState {
 pub enum Change {
     /// The connection state.
     State,
+    /// The server found something wrong with the key bindings.
+    KeymapProblems,
     /// The list of sessions, their order, or a label.
     Sessions,
     /// A session's view: its windows, layouts, or focus.
@@ -194,8 +218,11 @@ pub enum Change {
 /// How to reach a host's server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
-    /// A socket on this machine, or an HTTPS address.
+    /// A socket on this machine, or an HTTP or HTTPS address.
     Direct(Endpoint),
+    /// A host name with no scheme, which stands for several addresses. They
+    /// are tried in order until one answers.
+    Bare(Vec<Endpoint>),
     /// Another machine, through `ssh`.
     Ssh(SshTarget),
 }
@@ -207,7 +234,11 @@ impl Address {
         if address.trim().starts_with("ssh://") {
             return SshTarget::parse(address).map(Self::Ssh);
         }
-        Endpoint::parse(address).ok().map(Self::Direct)
+        let mut candidates = Endpoint::candidates(address).ok()?;
+        if candidates.len() == 1 {
+            return candidates.pop().map(Self::Direct);
+        }
+        Some(Self::Bare(candidates))
     }
 }
 
@@ -228,8 +259,13 @@ pub struct Host {
     /// Where the server is reached right now. For an SSH host this is the
     /// local end of the tunnel, which changes with each connection.
     endpoint: RefCell<Option<Endpoint>>,
+    /// Which of a bare host name's addresses is in use.
+    candidate: std::cell::Cell<usize>,
     tunnel: RefCell<Option<Tunnel>>,
     keymap: RefCell<Rc<Keymap>>,
+    /// What the server found wrong with the key bindings, each a sentence
+    /// to show.
+    keymap_problems: RefCell<Vec<String>>,
     /// Set when the host is removed, to end its connection for good.
     stopped: std::cell::Cell<bool>,
     /// Wakes the connection's loop when the host is removed, so that it
@@ -248,6 +284,7 @@ impl Host {
     pub fn new(label: &str, address: Address, list_id: Option<String>, info: ClientInfo) -> Rc<Self> {
         let endpoint = match &address {
             Address::Direct(endpoint) => Some(endpoint.clone()),
+            Address::Bare(candidates) => candidates.first().cloned(),
             Address::Ssh(_) => None,
         };
         Rc::new_cyclic(|this| Self {
@@ -255,8 +292,10 @@ impl Host {
             address,
             list_id,
             endpoint: RefCell::new(endpoint),
+            candidate: std::cell::Cell::new(0),
             tunnel: RefCell::new(None),
             keymap: RefCell::new(Rc::new(Keymap::defaults())),
+            keymap_problems: RefCell::default(),
             stopped: std::cell::Cell::new(false),
             stop_signal: tokio::sync::Notify::new(),
             info,
@@ -290,6 +329,11 @@ impl Host {
     /// server's configuration file on top.
     pub fn keymap(&self) -> Rc<Keymap> {
         self.keymap.borrow().clone()
+    }
+
+    /// What the server found wrong with the key bindings.
+    pub fn keymap_problems(&self) -> Vec<String> {
+        self.keymap_problems.borrow().clone()
     }
 
     /// Ends the SSH tunnel, if there is one. The `ssh` process is a Tokio
@@ -360,6 +404,7 @@ impl Host {
     async fn resolve_endpoint(&self) -> Result<Endpoint, String> {
         let target = match &self.address {
             Address::Direct(endpoint) => return Ok(endpoint.clone()),
+            Address::Bare(_) => return self.endpoint().ok_or_else(|| "no address".to_owned()),
             Address::Ssh(target) => target.clone(),
         };
         let alive = self.tunnel.borrow_mut().as_mut().is_some_and(Tunnel::is_alive);
@@ -374,6 +419,19 @@ impl Host {
         self.endpoint().ok_or_else(|| "no address".to_owned())
     }
 
+    /// Moves a bare host name to its next address after one didn't answer.
+    /// Returns false when every address was tried, and starts over.
+    fn next_candidate(&self) -> bool {
+        let Address::Bare(candidates) = &self.address else {
+            return false;
+        };
+        let next = self.candidate.get() + 1;
+        let more = next < candidates.len();
+        self.candidate.set(if more { next } else { 0 });
+        self.endpoint.replace(candidates.get(self.candidate.get()).cloned());
+        more
+    }
+
     async fn run(self: Rc<Self>) {
         let mut reconnect_token: Option<String> = None;
         let mut delay = RECONNECT_MIN;
@@ -384,19 +442,32 @@ impl Host {
                 Ok(endpoint) => {
                     let info = self.info.clone();
                     let token = reconnect_token.clone();
-                    let connected =
-                        runtime::spawn(async move { ControlClient::connect(&endpoint, &info, token.as_deref()).await })
-                            .await;
-                    match connected {
-                        Ok(Ok(connection)) => {
+                    let connected = runtime::spawn(async move {
+                        // An address that drops packets would otherwise hold
+                        // up the addresses after it for minutes.
+                        let connect = ControlClient::connect(&endpoint, &info, token.as_deref());
+                        tokio::time::timeout(CONNECT_TIMEOUT, connect).await
+                    })
+                    .await;
+                    let reason = match connected {
+                        Ok(Ok(Ok(connection))) => {
                             delay = RECONNECT_MIN;
                             if let Some(client) = &connection.welcome.client {
                                 reconnect_token = Some(client.reconnect_token.clone());
                             }
-                            self.serve(connection).await
+                            Ok(self.serve(connection).await)
                         }
-                        Ok(Err(error)) => error.to_string(),
-                        Err(error) => error.to_string(),
+                        Ok(Ok(Err(error))) => Err(error.to_string()),
+                        Ok(Err(_)) => Err("the server did not answer in time".to_owned()),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    match reason {
+                        // A connection that worked and then closed.
+                        Ok(reason) => reason,
+                        // This address didn't answer. The host name may
+                        // have another to try, without a wait.
+                        Err(_) if !self.stopped.get() && self.next_candidate() => continue,
+                        Err(reason) => reason,
                     }
                 }
             };
@@ -530,16 +601,31 @@ impl Host {
         glib::spawn_future_local(async move {
             match keymap.await {
                 Ok(result) => {
-                    for diagnostic in result
+                    // The server writes these for the person to read.
+                    let problems: Vec<String> = result
                         .get("diagnostics")
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
-                    {
-                        tracing::info!(host = %host.label, diagnostic = %diagnostic, "key binding problem");
+                        .filter_map(|diagnostic| {
+                            let message = diagnostic.get("message").and_then(Value::as_str)?;
+                            Some(match diagnostic.get("source").and_then(Value::as_str) {
+                                Some(source) if !source.is_empty() => format!("{source}: {message}"),
+                                _ => message.to_owned(),
+                            })
+                        })
+                        .collect();
+                    for problem in &problems {
+                        tracing::info!(host = %host.label, %problem, "key binding problem");
                     }
                     host.keymap.replace(Rc::new(Keymap::from_result(&result)));
+                    // Say so once, not again each time the keymap loads.
+                    let changed = *host.keymap_problems.borrow() != problems;
+                    host.keymap_problems.replace(problems);
                     host.emit(Change::Keymap);
+                    if changed && !host.keymap_problems.borrow().is_empty() {
+                        host.emit(Change::KeymapProblems);
+                    }
                 }
                 Err(error) => tracing::warn!(%error, host = %host.label, "could not read the key bindings"),
             }
@@ -746,6 +832,11 @@ impl Host {
                     message: string_field(&record, "msg"),
                     app: string_field(&record, "effective_app"),
                     title: string_field(&record, "title"),
+                    kind: string_field(&record, "kind"),
+                    progress: record
+                        .get("progress")
+                        .and_then(Value::as_u64)
+                        .map(|progress| progress.min(100) as u8),
                 };
                 self.update_block(&session_id, &event.block_id, |meta| {
                     meta.statuses.insert(id, status);

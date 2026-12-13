@@ -27,15 +27,195 @@ use crate::keys;
 use crate::theme::TerminalTheme;
 use copy_mode::{CopyMode, FindChar, SelectKind};
 
-/// Space between the widget's edge and the grid, in pixels.
-const PADDING_X: f32 = 10.0;
-const PADDING_Y: f32 = 6.0;
-
-/// How much taller than the font's line a row is, unless the settings say
-/// otherwise. Rex for Mac uses the same.
-const DEFAULT_LINE_HEIGHT: f32 = 1.2;
-
+/// How fast the cursor blinks when a program asks for a blinking cursor
+/// and the settings have none.
 const CURSOR_BLINK: Duration = Duration::from_millis(600);
+
+/// The least contrast between text and its background that Improve Text
+/// Contrast leaves alone, as a WCAG contrast ratio.
+const MINIMUM_CONTRAST: f32 = 3.0;
+
+/// Extra width for each cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spacing {
+    Pixels(f32),
+    /// A part of the cell's own width, where 1 is the whole width.
+    Fraction(f32),
+}
+
+impl Spacing {
+    /// Reads a setting such as `1px`, `-0.5`, or `5%`. Anything else is no
+    /// spacing.
+    pub fn parse(text: &str) -> Self {
+        let text = text.trim();
+        if let Some(percent) = text.strip_suffix('%') {
+            return percent.trim().parse::<f32>().map_or(Self::Pixels(0.0), |percent| {
+                Self::Fraction((percent / 100.0).clamp(-0.5, 2.0))
+            });
+        }
+        let pixels = text.strip_suffix("px").unwrap_or(text).trim().parse::<f32>();
+        Self::Pixels(pixels.map_or(0.0, |pixels| pixels.clamp(-4.0, 40.0)))
+    }
+}
+
+/// Where a selection's color comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionColor {
+    /// The theme's selection color.
+    #[default]
+    Theme,
+    CellForeground,
+    CellBackground,
+}
+
+impl SelectionColor {
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "cell_foreground" => Self::CellForeground,
+            "cell_background" => Self::CellBackground,
+            _ => Self::Theme,
+        }
+    }
+}
+
+/// When the cells at the grid's edge color the space around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaddingColor {
+    #[default]
+    Off,
+    /// For a full-screen program only.
+    Automatic,
+    Always,
+}
+
+impl PaddingColor {
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "automatic" => Self::Automatic,
+            "always" => Self::Always,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// How the widget draws and behaves, from the settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// Space between the widget's edge and the grid, in pixels.
+    pub padding_x: f32,
+    pub padding_y: f32,
+    pub padding_color: PaddingColor,
+    /// A row's height as a multiple of the font's line. Rex for Mac's
+    /// default is the same 1.2.
+    pub line_height: f32,
+    pub spacing: Spacing,
+    pub ligatures: bool,
+    /// Whether bold and italic text are drawn so.
+    pub bold: bool,
+    pub italic: bool,
+    pub smoothing: bool,
+    /// Whether text too close in color to its background is adjusted.
+    pub contrast: bool,
+    /// Whether colors outside the theme move to the nearest theme color.
+    pub force_palette: bool,
+    /// Whether bold text in one of the eight plain colors uses the bright
+    /// one.
+    pub bold_bright: bool,
+    /// The cursor's shape and blink when no program chose one.
+    pub cursor_style: CursorStyle,
+    /// The time between the cursor's blinks. `None` for a steady cursor.
+    pub cursor_blink: Option<Duration>,
+    /// Whether a program's choice of cursor is ignored.
+    pub cursor_force: bool,
+    pub selection_foreground: SelectionColor,
+    pub selection_background: SelectionColor,
+    /// Whether finishing a selection also copies it to the clipboard.
+    pub copy_on_select: bool,
+    /// Whether Ctrl+click opens links.
+    pub open_links: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            padding_x: 10.0,
+            padding_y: 6.0,
+            padding_color: PaddingColor::Off,
+            line_height: 1.2,
+            spacing: Spacing::Pixels(0.0),
+            ligatures: true,
+            bold: true,
+            italic: true,
+            smoothing: true,
+            contrast: false,
+            force_palette: false,
+            bold_bright: false,
+            cursor_style: CursorStyle::Block,
+            cursor_blink: None,
+            cursor_force: false,
+            selection_foreground: SelectionColor::Theme,
+            selection_background: SelectionColor::Theme,
+            copy_on_select: false,
+            open_links: false,
+        }
+    }
+}
+
+impl Options {
+    /// The cursor shape a setting names: `block`, `bar`, or `underline`.
+    pub fn cursor_style(name: &str) -> CursorStyle {
+        match name {
+            "bar" => CursorStyle::Bar,
+            "underline" => CursorStyle::Underline,
+            _ => CursorStyle::Block,
+        }
+    }
+}
+
+/// A color's brightness as WCAG measures it, from 0 to 1.
+fn luminance(color: Rgb) -> f32 {
+    let channel = |value: u8| {
+        let value = f32::from(value) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+fn contrast_ratio(first: Rgb, second: Rgb) -> f32 {
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+/// Moves a text color away from its background until the two are far
+/// enough apart to read: toward white on a dark background, and toward
+/// black on a light one.
+fn with_contrast(foreground: Rgb, background: Rgb) -> Rgb {
+    if contrast_ratio(foreground, background) >= MINIMUM_CONTRAST {
+        return foreground;
+    }
+    let target = if luminance(background) < 0.5 {
+        Rgb::new(255, 255, 255)
+    } else {
+        Rgb::new(0, 0, 0)
+    };
+    (1..=10)
+        .map(|step| crate::theme::mix(foreground, target, f64::from(step) / 10.0))
+        .find(|color| contrast_ratio(*color, background) >= MINIMUM_CONTRAST)
+        .unwrap_or(target)
+}
+
+/// The color of `known` that is nearest to a color.
+fn nearest(color: Rgb, known: &[Rgb]) -> Rgb {
+    let distance = |other: &Rgb| {
+        let part = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+        part(color.r, other.r) * 3 + part(color.g, other.g) * 4 + part(color.b, other.b) * 2
+    };
+    known.iter().copied().min_by_key(distance).unwrap_or(color)
+}
 
 /// How long to wait for the size to settle before asking the server for it.
 const RESIZE_DELAY: Duration = Duration::from_millis(40);
@@ -86,6 +266,11 @@ pub struct Handlers {
     pub resize: Box<dyn Fn(u16, u16, u32, u32)>,
     /// The person Ctrl+clicked a link.
     pub open_link: Box<dyn Fn(String)>,
+    /// The person asked for the menu at a point of the widget, with the
+    /// link under it if there is one.
+    pub context_menu: Box<dyn Fn(f64, f64, Option<String>)>,
+    /// Files were dropped on the widget.
+    pub drop_files: Box<dyn Fn(Vec<std::path::PathBuf>)>,
 }
 
 fn button_name(button: u32) -> Option<&'static str> {
@@ -104,6 +289,8 @@ struct Metrics {
     cell_height: f32,
     /// Distance from the top of a cell to the top of its text.
     text_offset: f32,
+    /// How much wider a cell is than the font's own advance.
+    letter_spacing: f32,
 }
 
 /// What a text run is drawn with. Cells that share it join into one run.
@@ -115,6 +302,28 @@ struct RunStyle {
     italic: bool,
     underline: Underline,
     strikethrough: bool,
+}
+
+/// One drawn row, and the colors at its edges for the space around the
+/// grid.
+#[derive(Clone)]
+struct RowDraw {
+    node: Option<gsk::RenderNode>,
+    /// The backgrounds of the first and last cells.
+    left: Option<Rgb>,
+    right: Option<Rgb>,
+    /// The background every cell of the row has, if they all share one.
+    uniform: Option<Rgb>,
+}
+
+/// What a row's text is drawn with, from the options.
+#[derive(Clone, Copy)]
+struct TextOptions {
+    bold: bool,
+    italic: bool,
+    ligatures: bool,
+    /// Space to add after each character, in Pango units.
+    letter_spacing: i32,
 }
 
 struct CellData {
@@ -149,15 +358,11 @@ mod imp {
         pub render: RefCell<Option<RenderState>>,
         pub demux: RefCell<Option<TerminalDemux>>,
         /// The drawn rows of the last frame, for rows that didn't change.
-        pub row_cache: RefCell<HashMap<RowId, Option<gsk::RenderNode>>>,
+        pub(super) row_cache: RefCell<HashMap<RowId, RowDraw>>,
         pub font: RefCell<Option<pango::FontDescription>>,
         metrics: Cell<Option<Metrics>>,
         pub theme: RefCell<Option<Rc<TerminalTheme>>>,
-        /// A row's height as a multiple of the font's line. Zero for the
-        /// default.
-        pub line_height: Cell<f32>,
-        /// Whether finishing a selection also copies it to the clipboard.
-        pub copy_on_select: Cell<bool>,
+        pub options: Cell<Options>,
         /// The grid size last asked of the server.
         pub requested: Cell<(u16, u16)>,
         pub resize_timer: RefCell<Option<glib::SourceId>>,
@@ -183,10 +388,6 @@ mod imp {
         pub pointer_cell: Cell<(u16, u16)>,
         /// Copy mode's cursor and selection, while it is on.
         pub copy: RefCell<Option<CopyMode>>,
-        /// The cursor's shape and blink when no program chose one.
-        pub cursor_default: Cell<Option<(CursorStyle, bool)>>,
-        /// Whether Ctrl+click opens links.
-        pub open_links: Cell<bool>,
         /// Text an input method is composing, shown at the cursor until it
         /// is committed.
         pub preedit: RefCell<String>,
@@ -318,6 +519,38 @@ mod imp {
             ));
             widget.add_controller(scroll);
 
+            // Files dropped on the terminal go to its owner, which types
+            // their paths. Dropped text is pasted.
+            let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
+            drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
+            drop.connect_drop(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[upgrade_or]
+                false,
+                move |_, value, _, _| {
+                    let Some(handlers) = this.handlers() else {
+                        return false;
+                    };
+                    if let Ok(files) = value.get::<gdk::FileList>() {
+                        let paths: Vec<_> = files.files().iter().filter_map(|file| file.path()).collect();
+                        if paths.is_empty() {
+                            return false;
+                        }
+                        (handlers.drop_files)(paths);
+                        return true;
+                    }
+                    match value.get::<String>() {
+                        Ok(text) if !text.is_empty() => {
+                            (handlers.input)(Input::Paste(text));
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+            ));
+            widget.add_controller(drop);
+
             widget.connect_scale_factor_notify(|widget| widget.imp().invalidate_metrics());
         }
 
@@ -334,15 +567,16 @@ mod imp {
     impl WidgetImpl for TerminalView {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let metrics = self.metrics();
+            let options = self.options.get();
             let (minimum, natural) = if orientation == gtk::Orientation::Horizontal {
                 (
-                    metrics.cell_width * 4.0 + PADDING_X * 2.0,
-                    metrics.cell_width * 80.0 + PADDING_X * 2.0,
+                    metrics.cell_width * 4.0 + options.padding_x * 2.0,
+                    metrics.cell_width * 80.0 + options.padding_x * 2.0,
                 )
             } else {
                 (
-                    metrics.cell_height * 2.0 + PADDING_Y * 2.0,
-                    metrics.cell_height * 24.0 + PADDING_Y * 2.0,
+                    metrics.cell_height * 2.0 + options.padding_y * 2.0,
+                    metrics.cell_height * 24.0 + options.padding_y * 2.0,
                 )
             };
             (minimum.ceil() as i32, natural.ceil() as i32, -1, -1)
@@ -411,17 +645,20 @@ mod imp {
             // the fraction of a pixel that a single glyph would round away.
             layout.set_text("MMMMMMMMMMMMMMMMMMMM");
             let (width, height) = layout.size();
-            let cell_width = (width as f32 / pango::SCALE as f32 / 20.0).max(1.0);
-            let line = height as f32 / pango::SCALE as f32;
-            let line_height = match self.line_height.get() {
-                height if height > 0.0 => height,
-                _ => DEFAULT_LINE_HEIGHT,
+            let glyph_width = (width as f32 / pango::SCALE as f32 / 20.0).max(1.0);
+            let options = self.options.get();
+            let spacing = match options.spacing {
+                Spacing::Pixels(pixels) => pixels,
+                Spacing::Fraction(fraction) => glyph_width * fraction,
             };
-            let cell_height = (line * line_height).ceil().max(1.0);
+            let cell_width = (glyph_width + spacing).max(1.0);
+            let line = height as f32 / pango::SCALE as f32;
+            let cell_height = (line * options.line_height.clamp(0.5, 4.0)).ceil().max(1.0);
             let metrics = Metrics {
                 cell_width,
                 cell_height,
                 text_offset: ((cell_height - line) / 2.0).floor(),
+                letter_spacing: cell_width - glyph_width,
             };
             self.metrics.set(Some(metrics));
             metrics
@@ -433,8 +670,9 @@ mod imp {
                 return None;
             }
             let metrics = self.metrics();
-            let cols = ((width as f32 - PADDING_X * 2.0) / metrics.cell_width).floor();
-            let rows = ((height as f32 - PADDING_Y * 2.0) / metrics.cell_height).floor();
+            let options = self.options.get();
+            let cols = ((width as f32 - options.padding_x * 2.0) / metrics.cell_width).floor();
+            let rows = ((height as f32 - options.padding_y * 2.0) / metrics.cell_height).floor();
             Some((cols.clamp(2.0, 2000.0) as u16, rows.clamp(1.0, 1000.0) as u16))
         }
 
@@ -554,7 +792,7 @@ mod imp {
         }
 
         /// Shows the cursor and starts its blink over, as after typing.
-        fn restart_blink(&self) {
+        pub(super) fn restart_blink(&self) {
             self.blink_on.set(true);
             if let Some(timer) = self.blink_timer.take() {
                 timer.remove();
@@ -563,7 +801,7 @@ mod imp {
                 return;
             }
             let timer = glib::timeout_add_local(
-                CURSOR_BLINK,
+                self.options.get().cursor_blink.unwrap_or(CURSOR_BLINK),
                 glib::clone!(
                     #[weak(rename_to = this)]
                     self,
@@ -587,8 +825,9 @@ mod imp {
                 .borrow()
                 .as_ref()
                 .map_or((1, 1), |terminal| (terminal.cols().max(1), terminal.rows().max(1)));
-            let column = ((x as f32 - PADDING_X) / metrics.cell_width).floor();
-            let row = ((y as f32 - PADDING_Y) / metrics.cell_height).floor();
+            let options = self.options.get();
+            let column = ((x as f32 - options.padding_x) / metrics.cell_width).floor();
+            let row = ((y as f32 - options.padding_y) / metrics.cell_height).floor();
             (
                 column.clamp(0.0, f32::from(cols - 1)) as u16,
                 row.clamp(0.0, f32::from(rows - 1)) as u16,
@@ -598,7 +837,7 @@ mod imp {
         /// A point of the widget as the selection gesture wants it.
         fn pointer_at(&self, x: f64, y: f64) -> Pointer {
             let (column, row) = self.cell_at(x, y);
-            let cells = (x as f32 - PADDING_X) / self.metrics().cell_width;
+            let cells = (x as f32 - self.options.get().padding_x) / self.metrics().cell_width;
             Pointer {
                 column,
                 row,
@@ -652,7 +891,9 @@ mod imp {
                 return;
             }
             match button {
-                gdk::BUTTON_PRIMARY if state.contains(gdk::ModifierType::CONTROL_MASK) && self.open_links.get() => {
+                gdk::BUTTON_PRIMARY
+                    if state.contains(gdk::ModifierType::CONTROL_MASK) && self.options.get().open_links =>
+                {
                     let (column, row) = self.cell_at(x, y);
                     let link = widget.link_at(column, row);
                     if let (Some(link), Some(handlers)) = (link, self.handlers()) {
@@ -670,6 +911,13 @@ mod imp {
                     }
                     self.selecting.set(true);
                     self.selection_changed();
+                }
+                gdk::BUTTON_SECONDARY => {
+                    let (column, row) = self.cell_at(x, y);
+                    let link = widget.link_at(column, row);
+                    if let Some(handlers) = self.handlers() {
+                        (handlers.context_menu)(x, y, link);
+                    }
                 }
                 gdk::BUTTON_MIDDLE => {
                     // A middle click pastes the selection, as on any Linux
@@ -732,7 +980,7 @@ mod imp {
                 // click to paste.
                 if let Some(text) = text {
                     self.obj().primary_clipboard().set_text(&text);
-                    if self.copy_on_select.get() {
+                    if self.options.get().copy_on_select {
                         self.obj().clipboard().set_text(&text);
                     }
                 }
@@ -866,8 +1114,30 @@ mod imp {
             }
 
             let metrics = self.metrics();
+            let options = self.options.get();
+            let (padding_x, padding_y) = (options.padding_x, options.padding_y);
             let colors = render.colors();
             let cursor = render.cursor();
+            let extend = match options.padding_color {
+                PaddingColor::Off => false,
+                PaddingColor::Automatic => terminal.alternate_screen(),
+                PaddingColor::Always => true,
+            };
+            let (grid_columns, grid_rows) = (render.cols(), render.rows());
+            let text_options = TextOptions {
+                bold: options.bold,
+                italic: options.italic,
+                ligatures: options.ligatures,
+                letter_spacing: (metrics.letter_spacing * pango::SCALE as f32).round() as i32,
+            };
+            // The colors text may have when it is held to the theme.
+            let theme_colors: Vec<Rgb> = if options.force_palette {
+                let mut known = colors.palette[..16].to_vec();
+                known.extend([colors.foreground, colors.background]);
+                known
+            } else {
+                Vec::new()
+            };
             snapshot.append_color(
                 &rgba(colors.background, 1.0),
                 &graphene::Rect::new(0.0, 0.0, width, height),
@@ -895,8 +1165,8 @@ mod imp {
                 let row_highlights: Vec<_> = highlights.iter().filter(|highlight| highlight.row == row.y()).collect();
                 // A row with matches is redrawn too, because the matches
                 // change without the row changing.
-                let node = match cache.remove(&id) {
-                    Some(node) if !row.dirty() && !is_cursor_row && row_highlights.is_empty() => node,
+                let drawn = match cache.remove(&id) {
+                    Some(drawn) if !row.dirty() && !is_cursor_row && row_highlights.is_empty() => drawn,
                     _ => {
                         let mut cells = Vec::with_capacity(usize::from(terminal_cols_hint(width, metrics)));
                         let selection = row.selection();
@@ -906,14 +1176,33 @@ mod imp {
                             let style = cell.style();
                             let mut foreground = cell.foreground().unwrap_or(colors.foreground);
                             let mut background = cell.background();
+                            if options.bold_bright
+                                && style.bold
+                                && let Some(index) = colors.palette[..8].iter().position(|color| *color == foreground)
+                            {
+                                foreground = colors.palette[index + 8];
+                            }
+                            if options.force_palette {
+                                foreground = nearest(foreground, &theme_colors);
+                            }
                             if style.inverse {
                                 let swapped = background.unwrap_or(colors.background);
                                 background = Some(foreground);
                                 foreground = swapped;
                             }
+                            if options.contrast || options.force_palette {
+                                foreground = with_contrast(foreground, background.unwrap_or(colors.background));
+                            }
                             if selection.is_some_and(|(start, end)| (start..=end).contains(&cell.x())) {
-                                background = Some(theme.selection_background);
-                                foreground = theme.selection_foreground;
+                                let (cell_foreground, cell_background) =
+                                    (foreground, background.unwrap_or(colors.background));
+                                let pick = |from: SelectionColor, theme_color: Rgb| match from {
+                                    SelectionColor::Theme => theme_color,
+                                    SelectionColor::CellForeground => cell_foreground,
+                                    SelectionColor::CellBackground => cell_background,
+                                };
+                                background = Some(pick(options.selection_background, theme.selection_background));
+                                foreground = pick(options.selection_foreground, theme.selection_foreground);
                             }
                             if let Some(highlight) = row_highlights
                                 .iter()
@@ -934,25 +1223,52 @@ mod imp {
                                 wide: cell.wide(),
                             });
                         });
-                        let node = draw_row(&cells, metrics, &context, font.as_ref());
+                        let first = cells.first().and_then(|cell| cell.background);
+                        let drawn = RowDraw {
+                            node: draw_row(&cells, metrics, &context, font.as_ref(), text_options),
+                            left: first,
+                            right: cells.last().and_then(|cell| cell.background),
+                            uniform: first.filter(|first| cells.iter().all(|cell| cell.background == Some(*first))),
+                        };
                         if is_cursor_row && let Some((x, _)) = cursor.position {
                             cursor_cell = cells.into_iter().nth(usize::from(x));
                         }
-                        node
+                        drawn
                     }
                 };
-                if let Some(node) = &node {
+                let top = padding_y + f32::from(row.y()) * metrics.cell_height;
+                if extend {
+                    // The cells at the grid's edge color the space beside
+                    // them, and the first and last rows the space above
+                    // and below.
+                    let grid_right = padding_x + f32::from(grid_columns) * metrics.cell_width;
+                    let fill = |color: Option<Rgb>, x: f32, y: f32, width: f32, height: f32| {
+                        if let Some(color) = color
+                            && width > 0.0
+                            && height > 0.0
+                        {
+                            snapshot.append_color(&rgba(color, 1.0), &graphene::Rect::new(x, y, width, height));
+                        }
+                    };
+                    fill(drawn.left, 0.0, top, padding_x, metrics.cell_height);
+                    fill(drawn.right, grid_right, top, width - grid_right, metrics.cell_height);
+                    if row.y() == 0 {
+                        fill(drawn.uniform, 0.0, 0.0, width, padding_y);
+                    }
+                    if row.y() + 1 == grid_rows {
+                        let bottom = top + metrics.cell_height;
+                        fill(drawn.uniform, 0.0, bottom, width, height - bottom);
+                    }
+                }
+                if let Some(node) = &drawn.node {
                     snapshot.save();
-                    snapshot.translate(&graphene::Point::new(
-                        PADDING_X,
-                        PADDING_Y + f32::from(row.y()) * metrics.cell_height,
-                    ));
+                    snapshot.translate(&graphene::Point::new(padding_x, top));
                     snapshot.append_node(node);
                     snapshot.restore();
                 }
                 // Don't keep a row drawn with matches: it would outlive them.
                 if row_highlights.is_empty() {
-                    next_cache.insert(id, node);
+                    next_cache.insert(id, drawn);
                 }
             });
             *cache = next_cache;
@@ -964,8 +1280,8 @@ mod imp {
                 let y = u64::from(copy.cursor.y);
                 if y >= bar.offset && y < bar.offset + bar.len {
                     let rect = graphene::Rect::new(
-                        PADDING_X + f32::from(copy.cursor.x) * metrics.cell_width,
-                        PADDING_Y + (y - bar.offset) as f32 * metrics.cell_height,
+                        padding_x + f32::from(copy.cursor.x) * metrics.cell_width,
+                        padding_y + (y - bar.offset) as f32 * metrics.cell_height,
                         metrics.cell_width,
                         metrics.cell_height,
                     );
@@ -977,8 +1293,8 @@ mod imp {
             }
             if let Some((x, y)) = cursor.position {
                 self.place_im_cursor(&graphene::Rect::new(
-                    PADDING_X + f32::from(x) * metrics.cell_width,
-                    PADDING_Y + f32::from(y) * metrics.cell_height,
+                    padding_x + f32::from(x) * metrics.cell_width,
+                    padding_y + f32::from(y) * metrics.cell_height,
                     metrics.cell_width,
                     metrics.cell_height,
                 ));
@@ -995,16 +1311,20 @@ mod imp {
                 let color = colors.cursor.unwrap_or(theme.cursor);
                 let wide = cursor_cell.as_ref().is_some_and(|cell| cell.wide == Wide::Wide);
                 let rect = graphene::Rect::new(
-                    PADDING_X + f32::from(x) * metrics.cell_width,
-                    PADDING_Y + f32::from(y) * metrics.cell_height,
+                    padding_x + f32::from(x) * metrics.cell_width,
+                    padding_y + f32::from(y) * metrics.cell_height,
                     metrics.cell_width * if wide { 2.0 } else { 1.0 },
                     metrics.cell_height,
                 );
-                // A program's own choice stands. Otherwise the settings'
-                // shape replaces the built-in steady block.
-                let (style, blinking) = match self.cursor_default.get() {
-                    Some(default) if cursor.style == CursorStyle::Block && !cursor.blinking => default,
-                    _ => (cursor.style, cursor.blinking),
+                // A program's own choice stands, unless the settings say
+                // not. Otherwise the settings' shape replaces the built-in
+                // steady block.
+                let default = (options.cursor_style, options.cursor_blink.is_some());
+                let chosen = cursor.style != CursorStyle::Block || cursor.blinking;
+                let (style, blinking) = if chosen && !options.cursor_force {
+                    (cursor.style, cursor.blinking)
+                } else {
+                    default
                 };
                 let shown = !blinking || self.blink_on.get();
                 if !self.focused.get() {
@@ -1040,8 +1360,9 @@ mod imp {
             let (width, _) = layout.pixel_size();
             // Whole cells, so the composing text covers what it overlaps.
             let cells = (width as f32 / metrics.cell_width).ceil().max(1.0);
-            let left = PADDING_X + f32::from(x) * metrics.cell_width;
-            let top = PADDING_Y + f32::from(y) * metrics.cell_height;
+            let options = self.options.get();
+            let left = options.padding_x + f32::from(x) * metrics.cell_width;
+            let top = options.padding_y + f32::from(y) * metrics.cell_height;
             let area = graphene::Rect::new(left, top, cells * metrics.cell_width, metrics.cell_height);
             snapshot.append_color(&rgba(background, 1.0), &area);
             snapshot.save();
@@ -1105,7 +1426,11 @@ mod imp {
                         let layout = pango::Layout::new(&self.obj().pango_context());
                         layout.set_font_description(self.font.borrow().as_ref());
                         layout.set_text(&cell.text);
-                        layout.set_attributes(Some(&attributes(cell.style.bold, cell.style.italic)));
+                        let options = self.options.get();
+                        layout.set_attributes(Some(&attributes(
+                            cell.style.bold && options.bold,
+                            cell.style.italic && options.italic,
+                        )));
                         snapshot.save();
                         snapshot.translate(&graphene::Point::new(rect.x(), rect.y() + metrics.text_offset));
                         snapshot.append_layout(&layout, &rgba(background, 1.0));
@@ -1160,6 +1485,7 @@ mod imp {
         metrics: Metrics,
         context: &pango::Context,
         font: Option<&pango::FontDescription>,
+        options: TextOptions,
     ) -> Option<gsk::RenderNode> {
         let snapshot = gtk::Snapshot::new();
         let cell_x = |x: usize| x as f32 * metrics.cell_width;
@@ -1186,7 +1512,13 @@ mod imp {
             let layout = pango::Layout::new(context);
             layout.set_font_description(font);
             layout.set_text(text);
-            let attributes = attributes(style.bold, style.italic);
+            let attributes = attributes(style.bold && options.bold, style.italic && options.italic);
+            if !options.ligatures {
+                attributes.insert(pango::AttrFontFeatures::new("\"liga\" 0, \"calt\" 0, \"dlig\" 0"));
+            }
+            if options.letter_spacing != 0 {
+                attributes.insert(pango::AttrInt::new_letter_spacing(options.letter_spacing));
+            }
             let underline = match style.underline {
                 Underline::None => None,
                 Underline::Single | Underline::Dotted | Underline::Dashed => Some(pango::Underline::Single),
@@ -1327,32 +1659,50 @@ impl TerminalView {
         intact
     }
 
-    /// Sets a row's height as a multiple of the font's line.
-    pub fn set_line_height(&self, line_height: f64) {
-        self.imp().line_height.set(line_height as f32);
-        self.imp().invalidate_metrics();
+    /// Puts the settings into effect.
+    pub fn set_options(&self, options: Options) {
+        let previous = self.imp().options.replace(options);
+        if previous == options {
+            return;
+        }
+        if previous.smoothing != options.smoothing {
+            let mut font_options = gtk::cairo::FontOptions::new().ok();
+            if let Some(font_options) = &mut font_options {
+                font_options.set_antialias(if options.smoothing {
+                    gtk::cairo::Antialias::Default
+                } else {
+                    gtk::cairo::Antialias::None
+                });
+            }
+            // GTK has no newer way to turn smoothing off for one widget.
+            #[allow(deprecated)]
+            self.set_font_options(font_options.as_ref());
+        }
+        // The grid's place and the size of its cells may have changed.
+        let layout_changed = (
+            previous.padding_x,
+            previous.padding_y,
+            previous.line_height,
+            previous.spacing,
+        ) != (
+            options.padding_x,
+            options.padding_y,
+            options.line_height,
+            options.spacing,
+        );
+        if layout_changed {
+            self.imp().invalidate_metrics();
+        } else {
+            self.imp().row_cache.borrow_mut().clear();
+        }
+        if previous.cursor_blink != options.cursor_blink {
+            self.imp().restart_blink();
+        }
         self.queue_draw();
     }
 
-    /// Sets the cursor's shape and blink for when no program chose one:
-    /// `block`, `bar`, or `underline`.
-    pub fn set_cursor_default(&self, style: &str, blink: bool) {
-        let style = match style {
-            "bar" => CursorStyle::Bar,
-            "underline" => CursorStyle::Underline,
-            _ => CursorStyle::Block,
-        };
-        self.imp().cursor_default.set(Some((style, blink)));
-        self.queue_draw();
-    }
-
-    pub fn set_open_links(&self, open: bool) {
-        self.imp().open_links.set(open);
-    }
-
-    /// Sets whether finishing a selection also copies it to the clipboard.
-    pub fn set_copy_on_select(&self, copy: bool) {
-        self.imp().copy_on_select.set(copy);
+    pub fn options(&self) -> Options {
+        self.imp().options.get()
     }
 
     /// Searches the screen and its history, and selects the newest match.
@@ -1811,5 +2161,59 @@ impl TerminalView {
     /// The exit code of the terminal's program, once it has exited.
     pub fn exit_code(&self) -> Option<i64> {
         self.imp().exit_code.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_character_spacing() {
+        assert_eq!(Spacing::parse("1px"), Spacing::Pixels(1.0));
+        assert_eq!(Spacing::parse(" -0.5 "), Spacing::Pixels(-0.5));
+        assert_eq!(Spacing::parse("5%"), Spacing::Fraction(0.05));
+        assert_eq!(Spacing::parse(""), Spacing::Pixels(0.0));
+        assert_eq!(Spacing::parse("wide"), Spacing::Pixels(0.0));
+        // A wild value is held to what still reads.
+        assert_eq!(Spacing::parse("900px"), Spacing::Pixels(40.0));
+    }
+
+    #[test]
+    fn adjusts_text_that_is_too_close_to_its_background() {
+        let black = Rgb::new(0, 0, 0);
+        let white = Rgb::new(255, 255, 255);
+        let dim = Rgb::new(40, 40, 40);
+        // Readable text is left alone.
+        assert_eq!(with_contrast(white, black), white);
+        assert_eq!(with_contrast(black, white), black);
+        // Dark gray on black moves toward white until it reads.
+        let adjusted = with_contrast(dim, black);
+        assert_ne!(adjusted, dim);
+        assert!(contrast_ratio(adjusted, black) >= MINIMUM_CONTRAST);
+        // On a light background it moves toward black.
+        let pale = Rgb::new(230, 230, 230);
+        let adjusted = with_contrast(pale, white);
+        assert!(luminance(adjusted) < luminance(pale));
+        assert!(contrast_ratio(adjusted, white) >= MINIMUM_CONTRAST);
+    }
+
+    #[test]
+    fn finds_the_nearest_theme_color() {
+        let theme = [Rgb::new(0, 0, 0), Rgb::new(200, 0, 0), Rgb::new(0, 0, 200)];
+        assert_eq!(nearest(Rgb::new(180, 20, 10), &theme), Rgb::new(200, 0, 0));
+        assert_eq!(nearest(Rgb::new(10, 10, 30), &theme), Rgb::new(0, 0, 0));
+        // With no theme colors, the color stays.
+        assert_eq!(nearest(Rgb::new(1, 2, 3), &[]), Rgb::new(1, 2, 3));
+    }
+
+    #[test]
+    fn names_selection_and_padding_choices() {
+        assert_eq!(SelectionColor::parse("cell_foreground"), SelectionColor::CellForeground);
+        assert_eq!(SelectionColor::parse("anything"), SelectionColor::Theme);
+        assert_eq!(PaddingColor::parse("always"), PaddingColor::Always);
+        assert_eq!(PaddingColor::parse(""), PaddingColor::Off);
+        assert_eq!(Options::cursor_style("bar"), CursorStyle::Bar);
+        assert_eq!(Options::cursor_style("wedge"), CursorStyle::Block);
     }
 }

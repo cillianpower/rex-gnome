@@ -9,18 +9,22 @@ Sizes are in points, from the accessibility tree and screenshots of the Mac app.
 | Part | Rex for Mac | rex-gnome |
 | --- | --- | --- |
 | Toolbar | 46 high. Window controls, session button, tab tray, then Activity, Command Palette, New Tab. | An `AdwHeaderBar`, 46 high. Sidebar toggle, session button, tab tray, then Activity, Command Palette, New Tab, window controls. |
-| Tab tray | 34 high, fully rounded. Pills 30 high, 66 to 242 wide, no gap. Scrolls when full. | Same shape. Pills size to their title, up to 26 characters. Scrolls when full. |
+| Toolbar place | Above or below the panes, or a sidebar on the left or right. It can show on hover, or stay hidden until Reveal Toolbar. | Same. |
+| Tab tray | 34 high, fully rounded. Pills 30 high, 66 to 242 wide, no gap. Scrolls when full. | Same shape. Pills size to their title, up to 26 characters. Scrolls when full. Tabs can fill the toolbar. |
+| Tab icons | A tile for each pane, up to 5, with the focused pane's in front. About 180 program glyphs, in color. | An icon for each pane, up to 5. 17 symbolic icons for kinds of program, in color. |
 | Selected tab | Raised pill with a hairline outline and a soft shadow. | Same. |
-| Panes | Cards with a 10 radius, 8 apart, 8 from the window's edge. | Same. |
-| Pane header | 36 high. Icon, program name, then the directory, dimmed. Buttons on the focused pane only: split right, split down, float, zoom, close. | Same. The icon follows the program, and a floating pane also has a minimize button. |
-| Focus | The focused pane has full-strength text and a brighter border. Others drop to 70% opacity. | Same. |
-| Terminal inset | 10 left, 2 below the header. | 10 left and right, 6 above and below. |
-| Sidebar | 240 wide. Host, then sessions as small headings, then tabs as rows 30 high. No indentation. | Same structure, in an `AdwOverlaySplitView`. Tab rows drag to a new place, or onto another session. |
+| Panes | Cards with a 10 radius, 8 apart, 8 from the window's edge. Compact panes have lines between them. | Same. |
+| Pane header | 36 high. Icon, program name, then the directory, dimmed. Buttons on the focused pane only: split right, split down, float, zoom, close. Always shown, shown on hover, or hidden. | Same. The icon follows the program, and a floating pane also has a minimize button. A header that shows on hover lies over the terminal. |
+| Focus | The focused pane has full-strength text and a brighter border. Others drop to 70% opacity. A setting adds a colored highlight. | Same. |
+| Exited program | An "Exited" pill at the top right of a pane that stays open. | Same, with the exit code when it is not zero. |
+| Terminal inset | 10 left, 2 below the header. Padding X and Padding Y change it. | 10 left and right, 6 above and below. The same two settings change it. |
+| Sidebar | 240 wide. Host, then sessions as small headings, then tabs as rows 30 high. No indentation. Buttons on hover, and a bar below with Filter Hosts, New Session, and Add Remote Host. | Same structure, in an `AdwOverlaySplitView`. Tab rows drag to a new place, or onto another session. Session headings drag to a new place. |
 | Palette | 330 wide, rows 28 high, 16 radius, a footer with key hints. | 420 wide, to fit longer key names. Rows 28 high. The footer offers Ctrl+Return to change a command's shortcut. |
 | Session picker | A small menu under the session button. | The palette, with sessions grouped by host and a row that creates one. |
-| Settings | A window with nine sections. | A dialog with General, Appearance, Terminal, Shortcuts, Notifications, and Hosts. |
+| Settings | A window with a list of sections, a search field, and a Developer section. | A dialog with the same nine sections and a search field. It has no Developer section. |
+| Menus | A menu bar, and menus on a right click. | Menus on a right click: on a tab, a pane header, a terminal, and the rows of the sidebar. The command palette takes the place of the menu bar. |
 
-On the Mac, the tabs are either above the panes or in a sidebar on the left. In rex-gnome, the sidebar button switches between the two. When the sidebar is open, the toolbar shows the name of the tab in place of the tabs.
+The Toolbar Layout setting puts the tabs above or below the panes, or in a sidebar on the left or right. The sidebar button shows and hides the sidebar in each layout. When the sidebar is open, the toolbar shows the name of the tab in place of the tabs.
 
 ## Behavior
 
@@ -29,15 +33,20 @@ On the Mac, the tabs are either above the panes or in a sidebar on the left. In 
 | New tab | Opens in the focused pane's directory, with no menu. | Same. |
 | Close | Closes the pane. The last pane closes the tab, and the last tab ends the session. | Same. |
 | Tab title | The window's label, or the program and directory when the label is the default. | Same. |
-| Rename | In the palette. | Same. |
+| Rename | In the palette, with a row that restores the default title. | Same. |
 | Ownership | The app in use owns the blocks on screen, which sets their size and colors. | Claims the visible blocks when the window becomes active. |
 | Wheel | Scrolls the history, or goes to a program that tracks the mouse. | Same, and sends arrow keys to a full-screen program that doesn't. |
-| Status | Tabs show working, blocked, done, and error indicators. | A spinner for working, as on the Mac, and a colored dot for the others. |
-| Activity | A list of the programs that report a status, by session or by priority. | The same list in the palette, by priority or by session, with a dot on its button when a program is blocked or failed. |
+| Status | Tabs show a working dot, a progress pie, and needs-attention dots and messages. Each status has its own choice of tab mark, notification, badge, and sound. | A spinner for working, a pie when the program says how far along it is, and a symbol each for a permission, a question, a sign-in, done, and an error. The message is in the tab's tooltip. Each status has its own choice of tab mark, notification, and sound. |
+| Activity | A list of the programs that report a status, by session or by priority. In a sidebar layout it takes the place of the list. | Same, with a dot on its button when a program is blocked or failed. |
+| Questions from scripts | `rex.ui.input` and `rex.ui.pick`, with icons, several choices, and typed text. | Same. Return ticks a row, and Ctrl+Return sends the ticked rows. |
+| Key sequences | The keys that can follow show after the first key. | Same, in a card at the bottom of the window. |
 | Find | Find, Find Next, and Find Previous. | A find bar over the pane's corner, with the same three actions. |
 | Key bindings | From `init.lua`, with sequences and modes. Shortcuts can also be recorded in the app. | Same. Recorded shortcuts go to the server as the `overrides` layer. |
 | Remote Control | Off by default. Other clients can run the app's actions when it is on. | Same. |
-| Hosts | Local, HTTPS, and SSH, with prompts for passphrases and host keys. | Same. The app is `ssh`'s askpass program, so `ssh` asks in a dialog. |
+| Hosts | Local, HTTPS, HTTP, and SSH, with prompts for passphrases and host keys. The app keeps its own list. | Same addresses, with the fallback for a bare host name and the account for a login server. The app is `ssh`'s askpass program, so `ssh` asks in a dialog. The list is the local server's, which the `rex` command shares. With no local server, the app keeps its own. |
+| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 63 of the 86, with the same names and arguments. |
+| Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
+| Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
 | Themes | 41 built in, and import from Ghostty and iTerm. The theme colors the window too. | 34 built in from open source themes, Ghostty theme files, and import from Ghostty and iTerm. The theme colors the window too. Rex's own themes are its artwork, so they are not included. |
 | Zoom | The pane fills the tab. | Same. |
 | Floating panes | Drawn over the layout. Can be moved, resized, and minimized into chips. | Same: moved by the header, resized by the right and bottom edges, minimized into chips. |
@@ -81,15 +90,24 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 ## Not the same
 
 - **Copy mode** uses Vim keys, as on the Mac. Ctrl+Shift+Space starts it.
-- **The quick terminal** is a separate window that shows the session named `quick`. GNOME does not let apps use global keys. To get a key for it, bind `gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"` in Settings > Keyboard > Custom Shortcuts.
+- **The quick terminal** is a separate window that shows the session named `quick`. GNOME does not let apps use global keys. To get a key for it, bind `gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"` in Settings > Keyboard > Custom Shortcuts. Its settings are the host, its size, and whether it hides when it loses the keyboard.
 - **Port forwarding** and **copying files to another machine** use the `rex` command, which Rex installs with its server.
 - **Tab previews** show the last lines of text in the tab, not a picture.
+- **Sounds** are the desktop's own, from its sound theme. They are off by default.
+- **Program icons** are 17 symbolic icons for kinds of program. Rex's glyphs are its artwork, so they are not included.
 - **Updates** come from the package manager, so the update actions of the Mac app are not here. The privacy permissions of the Mac app are not here either, because Linux does not need them.
+- **Autobalance** makes every pane of the tab even. On the Mac, it keeps the dividers that you dragged.
 
 ## Not started
 
-- Ligatures
 - Kitty graphics
 - Quick Look previews of files. Links open in their own app.
-- Dropping files on a terminal
-- A Settings window with all nine sections of the Mac app
+- Smooth scrolling by pixels, and smooth resizing
+- Cursor shaders, the animation on copy, and round corners for selections
+- The Glass interface style, animation styles, and window transparency
+- The place of in-app notifications, and a badge on the app's icon
+- The list of trusted links, and the setting for clipboard reads
+- The shell icon theme, and the extended theme palette
+- The Developer section of Settings
+
+These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.

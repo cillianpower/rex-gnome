@@ -101,6 +101,20 @@ impl std::fmt::Debug for WelcomeClient {
     }
 }
 
+fn add_undo(api_revision: u32, payload: &mut serde_json::Value, seconds: u32) {
+    if seconds == 0 {
+        return;
+    }
+    if api_revision >= UNDO_SECONDS_REVISION {
+        payload["undoable_for_secs"] = seconds.into();
+    } else {
+        payload["undoable"] = true.into();
+    }
+}
+
+/// The first API revision known to take `undoable_for_secs`.
+const UNDO_SECONDS_REVISION: u32 = 37;
+
 /// Why a method call failed.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum CallError {
@@ -198,6 +212,8 @@ struct Inner {
     next_id: AtomicU64,
     /// The largest message the server accepts, from its welcome.
     max_message_bytes: usize,
+    /// The API revision the connection uses, from the welcome.
+    api_revision: u32,
 }
 
 /// Sends method calls on a control connection. Cheap to clone.
@@ -262,6 +278,7 @@ impl ControlClient {
                     next_id: AtomicU64::new(1),
                     // Every server allows at least this much.
                     max_message_bytes: welcome.limits.max_message_bytes.max(MIN_MESSAGE_LIMIT),
+                    api_revision: welcome.api_revision,
                 }),
             },
             welcome,
@@ -343,6 +360,21 @@ impl ControlClient {
     /// The largest request the server accepts, in bytes of JSON.
     pub fn max_message_bytes(&self) -> usize {
         self.inner.max_message_bytes
+    }
+
+    /// The API revision the server chose for this connection: the newest
+    /// one that both sides speak.
+    pub fn api_revision(&self) -> u32 {
+        self.inner.api_revision
+    }
+
+    /// Adds to a close request the field that lets the person undo the
+    /// close for `seconds`. Zero adds nothing, so the close is final.
+    ///
+    /// Revision 37 takes the time as `undoable_for_secs`. Revision 31
+    /// takes `undoable`, and holds for about a minute.
+    pub fn add_undo(&self, payload: &mut serde_json::Value, seconds: u32) {
+        add_undo(self.inner.api_revision, payload, seconds);
     }
 
     /// Whether the connection has ended.
@@ -484,6 +516,26 @@ fn handle_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_for_undo_in_the_shape_of_the_revision() {
+        let closing = |revision: u32, seconds: u32| {
+            let mut payload = serde_json::json!({"session_id": "s"});
+            add_undo(revision, &mut payload, seconds);
+            payload
+        };
+        assert_eq!(
+            closing(31, 60),
+            serde_json::json!({"session_id": "s", "undoable": true})
+        );
+        assert_eq!(
+            closing(37, 90),
+            serde_json::json!({"session_id": "s", "undoable_for_secs": 90})
+        );
+        // Zero seconds means the close can't be undone.
+        assert_eq!(closing(31, 0), serde_json::json!({"session_id": "s"}));
+        assert_eq!(closing(37, 0), serde_json::json!({"session_id": "s"}));
+    }
 
     #[test]
     fn refuses_a_request_over_the_limit() {

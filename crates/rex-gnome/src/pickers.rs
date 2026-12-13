@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
 
@@ -116,12 +116,16 @@ impl App {
             "client.quick_look" => self.open_links(),
             "client.url.open" => match text("url") {
                 Some(url) => {
-                    self.open_url(url);
+                    self.open_link(url);
                     done
                 }
                 None => Err(ActionError::missing("url")),
             },
             "client.host.forward_port" => self.open_forward_port(),
+            "client.host.close_port_forward" => {
+                self.open_close_port_forward();
+                done
+            }
             _ => return None,
         })
     }
@@ -145,7 +149,55 @@ impl App {
     }
 
     /// Opens a URL with the app the desktop uses for it.
+    /// Opens a link from a terminal. A web address opens at once. A link
+    /// that starts another app, such as an `ssh://` link, opens as the
+    /// settings say: after asking, always, or never.
+    pub(crate) fn open_link(self: &Rc<Self>, url: &str) {
+        let scheme = url
+            .split_once(':')
+            .map_or("", |(scheme, _)| scheme)
+            .to_ascii_lowercase();
+        if matches!(scheme.as_str(), "http" | "https" | "") {
+            self.open_url(url);
+            return;
+        }
+        let policy = self.settings.borrow().custom_schemes.clone();
+        match policy.as_str() {
+            "always" => self.open_url(url),
+            "never" => self.toast(&format!("Links that open apps are off, so {scheme}: links don’t open.")),
+            _ => {
+                let dialog = adw::AlertDialog::new(
+                    Some("Open This Link in Another App?"),
+                    Some(&format!("A program in the terminal gave this link:\n\n{url}")),
+                );
+                dialog.add_responses(&[("cancel", "Cancel"), ("always", "Always Open"), ("open", "Open")]);
+                dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+                dialog.set_default_response(Some("open"));
+                dialog.set_close_response("cancel");
+                let weak = Rc::downgrade(self);
+                let url = url.to_owned();
+                dialog.connect_response(None, move |_, response| {
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    if response == "always" {
+                        crate::preferences::change(&app, |settings| settings.custom_schemes = "always".to_owned());
+                    }
+                    if response != "cancel" {
+                        app.open_url(&url);
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+        }
+    }
+
     pub(crate) fn open_url(&self, url: &str) {
+        self.opened_links.borrow_mut().push(url.to_owned());
+        // Tests ask for no real app to be started.
+        if std::env::var_os("REX_GNOME_NO_LAUNCH").is_some() {
+            return;
+        }
         gtk::UriLauncher::new(url).launch(Some(&self.window), gio::Cancellable::NONE, |result| {
             if let Err(error) = result {
                 tracing::warn!(%error, "could not open a link");
@@ -238,6 +290,9 @@ impl App {
         let client = host
             .client()
             .ok_or_else(|| ActionError::new("conflict", "The host is not connected."))?;
+        // The listing the picker opens with, before any directory is
+        // chosen in it.
+        let first = path.is_none();
         let call = client.call_block::<Value>(
             "com.superlogical.terminal.list_dir",
             &session_id,
@@ -257,12 +312,49 @@ impl App {
                     return;
                 }
             };
-            app.show_directory(use_, &session_id, &block_id, &listing);
+            app.show_directory(use_, &session_id, &block_id, &listing, first);
         });
         Ok(Value::Null)
     }
 
-    fn show_directory(self: &Rc<Self>, use_: PathUse, session_id: &str, block_id: &str, listing: &Value) {
+    /// The paths that Insert Path typed before on the selected host, the
+    /// newest first.
+    fn recent_paths(&self) -> Vec<String> {
+        let Some((host, _)) = self.selected() else {
+            return Vec::new();
+        };
+        recent_paths_file()
+            .get(&host.label)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Notes a path that Insert Path typed, for the host's recent paths.
+    fn remember_path(&self, path: &str) {
+        const MOST: usize = 8;
+        let Some((host, _)) = self.selected() else {
+            return;
+        };
+        let mut paths = self.recent_paths();
+        paths.retain(|other| other != path);
+        paths.insert(0, path.to_owned());
+        paths.truncate(MOST);
+        let mut all = recent_paths_file();
+        all[host.label.as_str()] = json!(paths);
+        let file = glib::user_config_dir().join("rex-gnome/recent-paths.json");
+        if let Some(directory) = file.parent() {
+            let _ = std::fs::create_dir_all(directory);
+        }
+        if let Err(error) = std::fs::write(&file, all.to_string()) {
+            tracing::warn!(%error, "could not save the recent paths");
+        }
+    }
+
+    fn show_directory(self: &Rc<Self>, use_: PathUse, session_id: &str, block_id: &str, listing: &Value, first: bool) {
         let directory = listing.get("path").and_then(Value::as_str).unwrap_or("/").to_owned();
         let home = listing
             .get("home")
@@ -292,6 +384,16 @@ impl App {
         });
 
         let mut items = Vec::new();
+        // The paths chosen before come first, at the first listing.
+        if use_ == PathUse::Insert && first && self.settings.borrow().recent_paths {
+            for path in self.recent_paths() {
+                items.push(
+                    self.path_item(use_, session_id, block_id, &shown(&path), &path, false)
+                        .group("Recent"),
+                );
+            }
+        }
+        let has_recent = !items.is_empty();
         let here_title = match use_ {
             PathUse::ChangeDirectory => format!("Go to {}", shown(&directory)),
             PathUse::Insert => format!("Insert {}", shown(&directory)),
@@ -311,6 +413,11 @@ impl App {
             };
             let title = if file { name.clone() } else { format!("{name}/") };
             items.push(self.path_item(use_, session_id, block_id, &title, &path, !file));
+        }
+        if has_recent {
+            for item in items.iter_mut().filter(|item| item.group.is_empty()) {
+                item.group = "Here".to_owned();
+            }
         }
         let heading = match use_ {
             PathUse::ChangeDirectory => "Go to directory",
@@ -353,8 +460,42 @@ impl App {
                 PathUse::ChangeDirectory => format!("cd {}\r", cli::shell_quote(&path)),
                 PathUse::Insert => format!("{} ", cli::shell_quote(&path)),
             };
+            if use_ == PathUse::Insert {
+                app.remember_path(&path);
+            }
             app.type_into(&session_id, &block_id, &text);
         })
+    }
+
+    /// Lists the ports this window forwards, to stop one.
+    fn open_close_port_forward(self: &Rc<Self>) {
+        let items: Vec<Item> = self
+            .forwards
+            .borrow()
+            .iter()
+            .map(|(label, _)| {
+                let weak = Rc::downgrade(self);
+                let label = label.clone();
+                Item::new(label.clone(), move || {
+                    if let Some(app) = weak.upgrade() {
+                        let stopped: Vec<_> = {
+                            let mut forwards = app.forwards.borrow_mut();
+                            let (stopped, kept) = forwards.drain(..).partition(|(known, _)| *known == label);
+                            *forwards = kept;
+                            stopped
+                        };
+                        // The `rex` processes are Tokio children.
+                        crate::runtime::enter(move || drop(stopped));
+                        app.toast(&format!("Stopped {label}"));
+                    }
+                })
+            })
+            .collect();
+        if items.is_empty() {
+            self.toast("No port is forwarded.");
+            return;
+        }
+        self.palette.open("Close port forward", items);
     }
 
     /// Types text into a terminal as if the person had typed it.
@@ -405,20 +546,32 @@ impl App {
                 .filter_map(|index| files.item(index).and_downcast::<gio::File>())
                 .filter_map(|file| file.path())
                 .collect();
-            if paths.is_empty() {
-                return;
-            }
-            if host.is_local() {
-                let text: Vec<String> = paths
-                    .iter()
-                    .map(|path| cli::shell_quote(&path.to_string_lossy()))
-                    .collect();
-                app.type_into(&session_id, &block_id, &format!("{} ", text.join(" ")));
-            } else {
-                app.copy_to_host(&host, &session_id, &block_id, paths);
-            }
+            app.insert_files(&host, &session_id, &block_id, paths);
         });
         Ok(Value::Null)
+    }
+
+    /// Types the paths of files into a terminal. For a terminal on another
+    /// machine, the files are copied there first.
+    pub(crate) fn insert_files(
+        self: &Rc<Self>,
+        host: &Rc<Host>,
+        session_id: &str,
+        block_id: &str,
+        paths: Vec<std::path::PathBuf>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        if host.is_local() {
+            let text: Vec<String> = paths
+                .iter()
+                .map(|path| cli::shell_quote(&path.to_string_lossy()))
+                .collect();
+            self.type_into(session_id, block_id, &format!("{} ", text.join(" ")));
+        } else {
+            self.copy_to_host(host, session_id, block_id, paths);
+        }
     }
 
     /// Copies files to a host's temporary directory and types their paths
@@ -782,4 +935,13 @@ fn host_state_text(host: &Host) -> String {
         ConnectionState::Connecting => "Connecting…".to_owned(),
         ConnectionState::Disconnected(_) => "Offline".to_owned(),
     }
+}
+
+/// The recent paths of every host, by the host's label.
+fn recent_paths_file() -> Value {
+    std::fs::read_to_string(glib::user_config_dir().join("rex-gnome/recent-paths.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }

@@ -32,6 +32,10 @@ pub enum PaneAction {
     Minimize,
     Zoom,
     Close,
+    /// The pointer came over the pane.
+    Hover,
+    /// Two fingers spread over the pane, or with `false` pinched.
+    Pinch(bool),
 }
 
 pub struct Pane {
@@ -40,12 +44,23 @@ pub struct Pane {
     pub session_id: String,
     pub block_id: String,
     header: gtk::Box,
+    /// Holds the terminal, with the find bar and a header that isn't
+    /// always shown over it.
+    overlay: gtk::Overlay,
+    /// When the header shows: `always_show`, `on_hover`, or `hidden`.
+    header_behavior: RefCell<String>,
+    /// Whether the pointer is over the pane.
+    hovered: Cell<bool>,
+    /// Whether Reveal Pane Headers is showing the header for a moment.
+    revealed: Cell<bool>,
     icon: gtk::Image,
     title: gtk::Label,
     path: gtk::Label,
     controls: gtk::Box,
     float_button: gtk::Button,
     minimize_button: gtk::Button,
+    /// Says that the terminal's program ended, in a pane that stays open.
+    exited: gtk::Label,
     find_bar: gtk::Revealer,
     find_entry: gtk::Entry,
     find_count: gtk::Label,
@@ -141,8 +156,16 @@ impl Pane {
         // A hidden revealer must not take the pointer from the terminal.
         find_bar.set_visible(false);
 
+        let exited = gtk::Label::new(None);
+        exited.add_css_class("pane-exited");
+        exited.set_halign(gtk::Align::End);
+        exited.set_valign(gtk::Align::Start);
+        exited.set_can_target(false);
+        exited.set_visible(false);
+
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&terminal));
+        overlay.add_overlay(&exited);
         overlay.add_overlay(&find_bar);
         root.append(&overlay);
 
@@ -152,12 +175,17 @@ impl Pane {
             session_id: session_id.to_owned(),
             block_id: block_id.to_owned(),
             header,
+            overlay,
+            header_behavior: RefCell::new("always_show".to_owned()),
+            hovered: Cell::new(false),
+            revealed: Cell::new(false),
             icon,
             title,
             path,
             controls,
             float_button,
             minimize_button,
+            exited,
             find_bar,
             find_entry,
             find_count,
@@ -167,6 +195,52 @@ impl Pane {
         });
 
         let weak = Rc::downgrade(&pane);
+        let hover = gtk::EventControllerMotion::new();
+        hover.connect_enter({
+            let weak = weak.clone();
+            let on_action = on_action.clone();
+            move |_, _, _| {
+                if let Some(pane) = weak.upgrade() {
+                    pane.hovered.set(true);
+                    pane.update_header();
+                    on_action(PaneAction::Hover);
+                }
+            }
+        });
+        // A pointer that was already over the pane when focus began to
+        // follow it has no enter to report, so its moves count too.
+        hover.connect_motion({
+            let on_action = on_action.clone();
+            move |_, _, _| on_action(PaneAction::Hover)
+        });
+        // Spreading two fingers zooms the pane, and pinching puts it back.
+        // One gesture does one of them, however far the fingers go.
+        let pinch = gtk::GestureZoom::new();
+        let pinched = Rc::new(Cell::new(false));
+        pinch.connect_begin({
+            let pinched = pinched.clone();
+            move |_, _| pinched.set(false)
+        });
+        pinch.connect_scale_changed({
+            let on_action = on_action.clone();
+            move |_, scale| {
+                if !pinched.get() && !(0.75..=1.3).contains(&scale) {
+                    pinched.set(true);
+                    on_action(PaneAction::Pinch(scale > 1.0));
+                }
+            }
+        });
+        pane.root.add_controller(pinch);
+        hover.connect_leave({
+            let weak = weak.clone();
+            move |_| {
+                if let Some(pane) = weak.upgrade() {
+                    pane.hovered.set(false);
+                    pane.update_header();
+                }
+            }
+        });
+        pane.root.add_controller(hover);
         pane.find_entry.connect_changed({
             let weak = weak.clone();
             move |entry| {
@@ -237,8 +311,49 @@ impl Pane {
         pane
     }
 
-    /// Shows or hides the header above the terminal.
-    pub fn set_header_visible(&self, visible: bool) {
+    /// Sets when the header shows: `always_show` above the terminal, or
+    /// over its top `on_hover`, or only when revealed for `hidden`. A
+    /// header that comes and goes lies over the terminal, so that the
+    /// terminal keeps its size.
+    pub fn set_header_behavior(&self, behavior: &str) {
+        if *self.header_behavior.borrow() == behavior {
+            return;
+        }
+        let was_above = *self.header_behavior.borrow() == "always_show";
+        let above = behavior == "always_show";
+        self.header_behavior.replace(behavior.to_owned());
+        if was_above != above {
+            if above {
+                self.overlay.remove_overlay(&self.header);
+                self.header.remove_css_class("over");
+                self.header.set_valign(gtk::Align::Fill);
+                self.root.prepend(&self.header);
+            } else {
+                self.root.remove(&self.header);
+                self.header.add_css_class("over");
+                self.header.set_valign(gtk::Align::Start);
+                self.overlay.add_overlay(&self.header);
+            }
+        }
+        self.update_header();
+    }
+
+    /// Shows a header that isn't always shown, or stops showing it.
+    pub fn reveal_header(&self, revealed: bool) {
+        self.revealed.set(revealed);
+        self.update_header();
+    }
+
+    pub fn header_visible(&self) -> bool {
+        self.header.is_visible()
+    }
+
+    fn update_header(&self) {
+        let visible = match self.header_behavior.borrow().as_str() {
+            "always_show" => true,
+            "on_hover" => self.hovered.get() || self.revealed.get(),
+            _ => self.revealed.get(),
+        };
         self.header.set_visible(visible);
     }
 
@@ -320,6 +435,36 @@ impl Pane {
             (None, total) => format!("{total} found"),
         };
         self.find_count.set_text(&text);
+    }
+
+    /// The bar above the terminal, for the menu a right click opens on it.
+    pub fn header(&self) -> &gtk::Box {
+        &self.header
+    }
+
+    /// Shows whether the terminal's program has ended, and how.
+    pub fn update_exited(&self) {
+        let code = self.terminal.exit_code();
+        match code {
+            Some(0) => self.exited.set_text("Exited"),
+            Some(code) => self.exited.set_text(&format!("Exited with {code}")),
+            None => {}
+        }
+        if code.is_some_and(|code| code != 0) {
+            self.exited.add_css_class("failed");
+        } else {
+            self.exited.remove_css_class("failed");
+        }
+        self.exited.set_visible(code.is_some());
+    }
+
+    /// What the pane says about a program that ended. Empty while it runs.
+    pub fn exited_text(&self) -> String {
+        if self.exited.is_visible() {
+            self.exited.text().to_string()
+        } else {
+            String::new()
+        }
     }
 
     pub fn icon_name(&self) -> String {
@@ -430,11 +575,12 @@ impl Pane {
                                 tracing::warn!(block = %block_id, "terminal stream damaged; reopening");
                                 break;
                             }
-                            // New output can add matches to a search.
-                            if let Some(pane) = pane.upgrade()
-                                && pane.is_finding()
-                            {
-                                pane.show_find_position(pane.terminal.search_position());
+                            if let Some(pane) = pane.upgrade() {
+                                pane.update_exited();
+                                // New output can add matches to a search.
+                                if pane.is_finding() {
+                                    pane.show_find_position(pane.terminal.search_position());
+                                }
                             }
                         }
                         Some(DataEvent::Closed(CloseReason::Ended | CloseReason::BlockClosed)) => return,

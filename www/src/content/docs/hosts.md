@@ -20,6 +20,18 @@ rex hosts add devbox ssh://you@devbox
 
 **Add Remote Host…** in the command palette does the same thing.
 
+On a machine with no Rex server, the app keeps the hosts that you add in `~/.config/rex-gnome/hosts.json`.
+
+## Addresses
+
+An address can be a host name with no scheme, such as `studio.example.ts.net`. The app then tries these addresses, in this order:
+
+1. HTTPS on port 443
+2. HTTPS on port 7297
+3. HTTP on port 7297
+
+To connect to a login server as an account, put the account before the host, as in `https://root@build.example.ts.net`.
+
 In the session picker, sessions are in groups by host.
 
 ## Hosts over SSH
@@ -30,4 +42,4 @@ When `ssh` asks for a passphrase or about a new host key, the app shows the ques
 
 ## More from the Server
 
-Port forwarding and pairing a phone or tablet work through the `rex` command and the server. See the [Rex documentation](https://www.superlogical.com/rex/docs/linux/remote-access) for remote access to a server.
+Port forwarding and pairing a phone or tablet work through the `rex` command and the server. **Settings > Server** shows the server, its Tailscale device, and the paired devices. See the [Rex documentation](https://www.superlogical.com/rex/docs/linux/remote-access) for remote access to a server.

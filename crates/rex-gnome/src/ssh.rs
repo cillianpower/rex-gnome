@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -73,10 +74,26 @@ impl Drop for Tunnel {
     }
 }
 
+/// The socket of the agent that `ssh` asks for keys, when the settings name
+/// one. Otherwise `ssh` uses the desktop's agent.
+static AGENT_SOCKET: Mutex<Option<String>> = Mutex::new(None);
+
+/// Sets the agent that `ssh` asks for keys. `None` is the desktop's own.
+pub fn set_agent_socket(socket: Option<String>) {
+    if let Ok(mut current) = AGENT_SOCKET.lock() {
+        *current = socket;
+    }
+}
+
 fn ssh_command(target: &SshTarget) -> Command {
     // Tests point this at a wrapper that adds their own configuration.
     let program = std::env::var("REX_GNOME_SSH").unwrap_or_else(|_| "ssh".to_owned());
     let mut command = Command::new(program);
+    if let Ok(socket) = AGENT_SOCKET.lock()
+        && let Some(socket) = socket.as_deref()
+    {
+        command.env("SSH_AUTH_SOCK", socket);
+    }
     command.arg("-T").args(["-o", "ConnectTimeout=10"]);
     // ssh has no terminal to ask on, so it asks through this app: a
     // passphrase, a password, or whether to trust a new host key.

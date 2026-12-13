@@ -49,7 +49,7 @@ impl App {
     /// can run them, as with `gapplication action`.
     pub(crate) fn install_actions(self: &Rc<Self>, application: &adw::Application) {
         // Each action that needs no arguments, under its own name.
-        for action in actions::ACTIONS {
+        for action in actions::all() {
             // GIO names allow no `_`. Those actions are still reachable
             // through `do`.
             if action.args.iter().any(|argument| !argument.ends_with('?')) || !gio::Action::name_is_valid(action.name) {
@@ -120,6 +120,8 @@ impl App {
             });
             app.window.queue_draw();
         });
+        // Runs a row of the open menu, for tests.
+        string_action("menu-activate", |app, label| app.activate_menu_row(&label));
         // Writes what the window shows as JSON, for tests.
         string_action("dump-state", |app, path| {
             let state = serde_json::to_string_pretty(&app.state()).unwrap_or_default();
@@ -267,25 +269,60 @@ impl App {
             (title, placeholder) if placeholder.is_empty() => title,
             (_, placeholder) => placeholder,
         };
+        let items = || -> Vec<&Value> {
+            prompt
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let row = |item: &Value, activate: Box<dyn Fn()>| {
+            let field = |name: &str| item.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let title = match field("title") {
+                title if title.is_empty() => field("id"),
+                title => title,
+            };
+            Item::new(title, activate)
+                .detail(field("subtitle"))
+                .shortcut(field("detail"))
+                .icon(prompt_icon(&field("icon")))
+        };
+        let id_of = |item: &Value| item.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         match kind.as_str() {
             "input" => {
                 let reply = reply.clone();
                 self.palette
-                    .prompt(&title, &text("value"), move |answer| reply(json!({"text": answer})));
+                    .prompt_with_row(&title, &text("value"), &text("confirm"), move |answer| {
+                        reply(json!({"text": answer}));
+                    });
             }
-            "pick" if !flag("multiple") => {
-                let items: Vec<Item> = prompt
-                    .get("items")
-                    .and_then(Value::as_array)
+            "pick" if flag("multiple") => {
+                let items = items();
+                let ids: Vec<String> = items.iter().map(|item| id_of(item)).collect();
+                let checked = items
+                    .iter()
+                    .map(|item| item.get("selected").and_then(Value::as_bool).unwrap_or(false))
+                    .collect();
+                let rows = items.iter().map(|item| row(item, Box::new(|| {}))).collect();
+                let reply = reply.clone();
+                self.palette
+                    .open_multiple(&title, &text("value"), rows, checked, &text("confirm"), move |ticked| {
+                        let chosen: Vec<&str> = ticked
+                            .iter()
+                            .filter_map(|&index| ids.get(index))
+                            .map(String::as_str)
+                            .collect();
+                        reply(json!({"ids": chosen}));
+                    });
+            }
+            "pick" => {
+                let rows: Vec<Item> = items()
                     .into_iter()
-                    .flatten()
                     .map(|item| {
-                        let field = |name: &str| item.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let id = field("id");
+                        let id = id_of(item);
                         let reply = reply.clone();
-                        Item::new(field("title"), move || reply(json!({"ids": [id]})))
-                            .detail(field("subtitle"))
-                            .shortcut(field("detail"))
+                        row(item, Box::new(move || reply(json!({"ids": [id]}))))
                     })
                     .collect();
                 if flag("allow_other") {
@@ -295,12 +332,15 @@ impl App {
                         confirm => confirm,
                     };
                     self.palette
-                        .open_with_create(&title, items, &label, move |answer| reply(json!({"text": answer})));
+                        .open_with_create(&title, rows, &label, move |answer| reply(json!({"text": answer})));
                 } else {
-                    self.palette.open(&title, items);
+                    self.palette.open(&title, rows);
+                }
+                let value = text("value");
+                if !value.is_empty() {
+                    self.palette.set_query(&value);
                 }
             }
-            "pick" => return refuse("Rex for GNOME can't ask for more than one choice yet."),
             _ => return refuse("Rex for GNOME doesn't know this kind of question."),
         }
         self.palette.set_heading(&text("title"));
@@ -409,7 +449,11 @@ impl App {
             "session.rename" => self.rename_session(),
             "session.close" => {
                 let (client, session_id) = self.need_target()?;
-                self.send(&client, "session.destroy", json!({"session_id": session_id}));
+                self.send(
+                    &client,
+                    "session.destroy",
+                    self.undoable(&client, json!({"session_id": session_id})),
+                );
             }
             "session.undo_close" => {
                 let (client, _) = self.need_target()?;
@@ -429,7 +473,7 @@ impl App {
                     json!({"session_id": session_id, "layout": self.new_block_layout()}),
                 );
             }
-            "client.tab.close" => self.close_tab(None),
+            "client.tab.close" => self.close_tab(text("window_id")),
             "client.tab.rename" => self.rename_tab(),
             "client.tab.next" => {
                 let (client, session_id) = self.need_target()?;
@@ -528,13 +572,7 @@ impl App {
                 }
             }
             "client.sidebar.toggle" => self.split.set_show_sidebar(!self.split.shows_sidebar()),
-            "client.sidebar.activity.toggle" => {
-                if self.palette.is_open() {
-                    self.palette.close();
-                } else {
-                    self.open_activity();
-                }
-            }
+            "client.sidebar.activity.toggle" => self.toggle_activity(),
             "client.font.increase" => self.zoom_font(pango::SCALE),
             "client.font.decrease" => self.zoom_font(-pango::SCALE),
             "client.font.reset" => {
@@ -553,7 +591,11 @@ impl App {
                 }
             }
             "client.window.close" => self.window.close(),
-            "client.settings" => preferences::show(self),
+            // A section's name opens Settings there.
+            "client.settings" => match text("section") {
+                Some(section) => preferences::show_page(self, section),
+                None => preferences::show(self),
+            },
             "client.config.reload" => {
                 let (client, _) = self.need_target()?;
                 self.send(&client, "server.config_reload", json!({}));
@@ -579,6 +621,8 @@ impl App {
                     "Only a key press can run this action.",
                 ));
             }
+            "client.key_hints.show" => self.show_key_hints(self.active_mode().as_deref(), &[]),
+            _ if name.starts_with("client.setting.") => return self.change_setting(name, args),
             _ => {
                 return self.run_more(name, args).unwrap_or_else(|| {
                     Err(ActionError::new(
@@ -589,6 +633,32 @@ impl App {
             }
         }
         done
+    }
+
+    /// Changes a setting, as its `client.setting.*` action says, and
+    /// answers with the setting's new value.
+    fn change_setting(self: &Rc<Self>, name: &str, args: &Value) -> ActionResult {
+        let def = name
+            .strip_prefix("client.setting.")
+            .and_then(crate::settings::find)
+            .ok_or_else(|| ActionError::new("not_supported", format!("Rex for GNOME has no setting named {name}.")))?;
+        let mut settings = self.settings.borrow().clone();
+        def.apply(&mut settings, args)
+            .map_err(|message| ActionError::new("bad_request", format!("{}: {message}", def.title)))?;
+        // A theme has to be one that exists.
+        for theme in [&settings.theme_light, &settings.theme_dark] {
+            if !theme::all().iter().any(|known| known.name == *theme) {
+                return Err(ActionError::new(
+                    "not_found",
+                    format!("There is no theme named {theme}."),
+                ));
+            }
+        }
+        let value = def.describe(&settings);
+        self.settings.replace(settings);
+        self.settings.borrow().save();
+        self.apply_settings_everywhere();
+        Ok(Value::String(value))
     }
 
     /// A host with a connection, for making a session when none is selected.
@@ -655,6 +725,41 @@ impl App {
         Ok(())
     }
 
+    /// The options for the first terminal of a new session on a host: the
+    /// folder and the command from the settings, and this window's colors.
+    pub(crate) fn new_session_layout(&self, host: &Host) -> Value {
+        let settings = self.settings.borrow();
+        let mut options = json!({"theme": self.theme().set_theme_args()});
+        let folder = settings.default_folder.trim();
+        if !folder.is_empty() {
+            // The server doesn't know `~`. On this machine the app does.
+            let home = glib::home_dir().to_string_lossy().into_owned();
+            let folder = match folder.strip_prefix('~') {
+                Some(rest) if host.is_local() && (rest.is_empty() || rest.starts_with('/')) => format!("{home}{rest}"),
+                _ => folder.to_owned(),
+            };
+            options["cwd"] = Value::String(folder);
+        }
+        self.add_startup_command(host, &mut options);
+        json!({"block": {"flavor": TERMINAL_SHELL_FLAVOR, "options": options}})
+    }
+
+    /// Makes a new terminal on this machine run the settings' startup
+    /// command in place of the login shell.
+    fn add_startup_command(&self, host: &Host, options: &mut Value) {
+        let command = self.settings.borrow().startup_command.trim().to_owned();
+        if command.is_empty() || !host.is_local() {
+            return;
+        }
+        match glib::shell_parse_argv(command.as_str()) {
+            Ok(words) => {
+                let words: Vec<String> = words.iter().map(|word| word.to_string_lossy().into_owned()).collect();
+                options["command"] = json!(words);
+            }
+            Err(error) => tracing::warn!(%error, "the startup command is not a command line"),
+        }
+    }
+
     /// The options for a new terminal: the directory of the focused pane,
     /// and this window's colors.
     pub(crate) fn new_block_layout(&self) -> Value {
@@ -671,6 +776,9 @@ impl App {
         let mut options = json!({"theme": self.theme().set_theme_args()});
         if let Some(cwd) = cwd {
             options["cwd"] = Value::String(cwd);
+        }
+        if let Some((host, _)) = self.selected() {
+            self.add_startup_command(&host, &mut options);
         }
         json!({"block": {"flavor": TERMINAL_SHELL_FLAVOR, "options": options}})
     }
@@ -705,6 +813,13 @@ impl App {
             json!({"session_id": session_id, "direction": direction, "wrap": wrap}),
         );
         Ok(())
+    }
+
+    /// Makes a close request one that Undo Close can take back, for as
+    /// long as the settings say.
+    pub(crate) fn undoable(&self, client: &ControlClient, mut payload: Value) -> Value {
+        client.add_undo(&mut payload, self.settings.borrow().undo_close_secs as u32);
+        payload
     }
 
     pub(crate) fn focus_tab(self: &Rc<Self>, window_id: &str) {
@@ -742,13 +857,17 @@ impl App {
                 window.blocks().count() <= 1 && session.view.windows.len() <= 1,
             )
         };
-        if is_last_block {
-            self.send(&client, "session.destroy", json!({"session_id": session_id}));
+        if is_last_block && self.settings.borrow().close_empty_sessions {
+            self.send(
+                &client,
+                "session.destroy",
+                self.undoable(&client, json!({"session_id": session_id})),
+            );
         } else {
             self.send(
                 &client,
                 "block.close",
-                json!({"session_id": session_id, "block_id": block_id, "undoable": true}),
+                self.undoable(&client, json!({"session_id": session_id, "block_id": block_id})),
             );
         }
     }
@@ -772,13 +891,17 @@ impl App {
             };
             (window_id, session.view.windows.len() <= 1)
         };
-        if is_last {
-            self.send(&client, "session.destroy", json!({"session_id": session_id}));
+        if is_last && self.settings.borrow().close_empty_sessions {
+            self.send(
+                &client,
+                "session.destroy",
+                self.undoable(&client, json!({"session_id": session_id})),
+            );
         } else {
             self.send(
                 &client,
                 "session.close_window",
-                json!({"session_id": session_id, "window_id": window_id, "undoable": true}),
+                self.undoable(&client, json!({"session_id": session_id, "window_id": window_id})),
             );
         }
     }
@@ -787,7 +910,7 @@ impl App {
         let Some(client) = host.client() else {
             return;
         };
-        let mut payload = json!({"initial_windows": [{"layout": self.new_block_layout()}]});
+        let mut payload = json!({"initial_windows": [{"layout": self.new_session_layout(host)}]});
         if let Some(label) = label.filter(|label| !label.is_empty()) {
             payload["label"] = Value::String(label);
         }
@@ -905,23 +1028,33 @@ impl App {
         };
         let Some((window_id, current)) = host.session(&session_id).and_then(|session| {
             let window = session.active_window()?;
-            Some((window.window_id.clone(), session.window_title(window)))
+            Some((window.window_id.clone(), self.window_title(&session, window)))
         }) else {
             return;
         };
-        let weak = Rc::downgrade(self);
-        self.palette.prompt("Tab name", &current, move |label| {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            if let Some(client) = host.client() {
-                app.send(
-                    &client,
-                    "session.set_window_label",
-                    json!({"session_id": session_id, "window_id": window_id, "label": label}),
-                );
-            }
-        });
+        let set_label = {
+            let weak = Rc::downgrade(self);
+            Rc::new(move |label: String| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(client) = host.client() {
+                    app.send(
+                        &client,
+                        "session.set_window_label",
+                        json!({"session_id": session_id, "window_id": window_id, "label": label}),
+                    );
+                }
+            })
+        };
+        // An empty label gives the tab back the name of its program.
+        let restore = {
+            let set_label = set_label.clone();
+            Item::new("Restore Default Title", move || set_label(String::new())).only_when_empty()
+        };
+        self.palette
+            .rename(&current, vec![restore], "Rename Tab to", move |label| set_label(label));
+        self.palette.set_heading("Rename Tab");
     }
 
     pub(crate) fn rename_session(self: &Rc<Self>) {
@@ -952,19 +1085,25 @@ impl App {
     fn add_remote_host(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.palette.prompt(
-            "Host address, such as ssh://user@host or https://host.example.ts.net",
+            "Host address, such as ssh://user@host or host.example.ts.net",
             "",
             move |address| {
                 let Some(app) = weak.upgrade() else {
                     return;
                 };
                 let address = address.trim().to_owned();
-                if Address::parse(&address).is_none() {
-                    app.toast(&format!("{address} is not an ssh:// or https:// address."));
+                let Some(parsed) = Address::parse(&address) else {
+                    app.toast(&format!("{address} is not an address of a Rex server."));
                     return;
-                }
+                };
                 let Some(client) = app.local_host().and_then(|host| host.client()) else {
-                    app.toast("The local Rex server keeps the host list, and it isn't connected.");
+                    // With no server on this machine to keep the host
+                    // list, the app keeps the host itself.
+                    let known = app.hosts.borrow().iter().any(|host| host.address == parsed);
+                    if !known {
+                        let host = crate::own_hosts::add(&host_label(&address), &address);
+                        app.add_host(&host.label, parsed, Some(host.list_id()));
+                    }
                     return;
                 };
                 app.send(
@@ -992,7 +1131,24 @@ impl App {
                     let Some(app) = weak.upgrade() else {
                         return;
                     };
-                    if let Some(client) = app.local_host().and_then(|host| host.client()) {
+                    if id.starts_with(crate::own_hosts::ID_PREFIX) {
+                        // A host the app keeps itself.
+                        crate::own_hosts::remove(&id);
+                        let removed: Vec<Rc<Host>> = app
+                            .hosts
+                            .borrow()
+                            .iter()
+                            .filter(|host| host.list_id.as_deref() == Some(id.as_str()))
+                            .cloned()
+                            .collect();
+                        for host in &removed {
+                            host.stop();
+                        }
+                        app.hosts
+                            .borrow_mut()
+                            .retain(|host| !removed.iter().any(|removed| Rc::ptr_eq(removed, host)));
+                        app.queue_refresh();
+                    } else if let Some(client) = app.local_host().and_then(|host| host.client()) {
                         app.send(&client, "hosts.remove", json!({"id": id}));
                     }
                 }))
@@ -1013,6 +1169,22 @@ impl App {
                 let host_for_item = host.clone();
                 let session_id = session.id.clone();
                 let tabs = session.view.windows.len();
+                // What most needs the person among the session's programs.
+                let status = session
+                    .blocks
+                    .values()
+                    .filter_map(|meta| meta.status())
+                    .max_by_key(|status| status.urgency())
+                    .map(|status| match status.state.as_str() {
+                        "blocked" => "Blocked",
+                        "error" => "Failed",
+                        "done" => "Done",
+                        _ => "Working",
+                    })
+                    .unwrap_or_default();
+                let current = self
+                    .selected()
+                    .is_some_and(|(selected, id)| Rc::ptr_eq(&selected, host) && id == session.id);
                 items.push(
                     Item::new(session.label.clone(), move || {
                         if let Some(app) = weak.upgrade() {
@@ -1024,6 +1196,8 @@ impl App {
                     } else {
                         format!("{tabs} tabs")
                     })
+                    .shortcut(status)
+                    .icon(if current { "object-select-symbolic" } else { "" })
                     .group(host.label.clone()),
                 );
             }
@@ -1040,19 +1214,26 @@ impl App {
 
     fn open_command_palette(self: &Rc<Self>) {
         let keymap = self.keymap();
-        let mut items: Vec<Item> = actions::ACTIONS
-            .iter()
+        let settings = self.settings.borrow().clone();
+        let mut items: Vec<Item> = actions::all()
             .filter(|action| action.in_palette)
             .map(|action| {
                 let weak = Rc::downgrade(self);
                 let name = action.name;
                 let alternate = weak.clone();
                 let title = action.title;
+                // A setting's row shows what the setting is now.
+                let value = name
+                    .strip_prefix("client.setting.")
+                    .and_then(crate::settings::find)
+                    .map(|def| def.describe(&settings))
+                    .unwrap_or_default();
                 Item::new(action.title, move || {
                     if let Some(app) = weak.upgrade() {
                         app.run(name, &Value::Null);
                     }
                 })
+                .detail(value)
                 .shortcut(keymap.shortcut_for(name, &Value::Null))
                 .alternate(move || {
                     if let Some(app) = alternate.upgrade() {
@@ -1104,12 +1285,11 @@ impl App {
 
     /// Lists the programs that report a status, the ones that need the user
     /// first. Choosing one goes to its pane.
-    pub(crate) fn open_activity(self: &Rc<Self>) {
+    /// The programs that report a status, as Activity lists them: by how
+    /// much they need the person, or in the order of their sessions.
+    pub(crate) fn activity_entries(self: &Rc<Self>) -> Vec<ActivityEntry> {
         let by_session = self.settings.borrow().activity_by_session;
-        struct Entry {
-            urgency: u8,
-            item: Item,
-        }
+        let include_idle = self.settings.borrow().idle_in_activity;
         let mut entries = Vec::new();
         for host in self.hosts.borrow().iter() {
             for session in host.sessions().iter() {
@@ -1118,7 +1298,12 @@ impl App {
                         let Some(meta) = session.blocks.get(&block.block_id) else {
                             continue;
                         };
-                        let Some(status) = meta.status() else {
+                        let status = if include_idle {
+                            meta.status_or_idle()
+                        } else {
+                            meta.status()
+                        };
+                        let Some(status) = status else {
                             continue;
                         };
                         let program = [&status.app, &meta.process, &meta.title]
@@ -1135,30 +1320,31 @@ impl App {
                             "blocked" => "Blocked",
                             "error" => "Failed",
                             "done" => "Done",
+                            "idle" => "Idle",
                             _ => "Working",
                         };
-                        let weak = Rc::downgrade(self);
-                        let target_host = host.clone();
-                        let session_id = session.id.clone();
-                        let block_id = block.block_id.clone();
-                        let item = Item::new(title, move || {
-                            let Some(app) = weak.upgrade() else {
-                                return;
-                            };
-                            app.select(&target_host, &session_id);
-                            if let Some(client) = target_host.client() {
-                                app.send(
-                                    &client,
-                                    "session.focus_block",
-                                    json!({"session_id": session_id, "block_id": block_id}),
-                                );
-                            }
-                        })
-                        .detail(format!("{} · {}", session.label, session.window_title(window)))
-                        .group(if by_session { session.label.as_str() } else { group });
-                        entries.push(Entry {
+                        // How far along the work is, or what the program
+                        // waits for.
+                        let note = match (status.progress, status.kind.as_str()) {
+                            (Some(progress), _) => format!("{progress}%"),
+                            (None, "permission") => "Permission".to_owned(),
+                            (None, "question") => "Question".to_owned(),
+                            (None, "auth") => "Sign-In".to_owned(),
+                            _ => String::new(),
+                        };
+                        entries.push(ActivityEntry {
+                            title,
+                            place: format!("{} · {}", session.label, self.window_title(session, window)),
+                            note,
+                            group: if by_session {
+                                session.label.clone()
+                            } else {
+                                group.to_owned()
+                            },
                             urgency: status.urgency(),
-                            item,
+                            host: host.clone(),
+                            session_id: session.id.clone(),
+                            block_id: block.block_id.clone(),
                         });
                     }
                 }
@@ -1169,12 +1355,72 @@ impl App {
         if !by_session {
             entries.sort_by_key(|entry| std::cmp::Reverse(entry.urgency));
         }
-        let mut items: Vec<Item> = entries.into_iter().map(|entry| entry.item).collect();
+        entries
+    }
+
+    /// Shows the program an Activity entry is about.
+    pub(crate) fn go_to_activity(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, block_id: &str) {
+        self.select(host, session_id);
+        if let Some(client) = host.client() {
+            self.send(
+                &client,
+                "session.focus_block",
+                json!({"session_id": session_id, "block_id": block_id}),
+            );
+        }
+    }
+
+    /// Opens Activity: in the sidebar when it is open, as on the Mac, and
+    /// otherwise as a list over the window.
+    pub(crate) fn toggle_activity(self: &Rc<Self>) {
+        if self.split.shows_sidebar() {
+            self.sidebar_activity.set(!self.sidebar_activity.get());
+            self.queue_refresh();
+        } else if self.palette.is_open() {
+            self.palette.close();
+        } else {
+            self.open_activity();
+        }
+    }
+
+    pub(crate) fn open_activity(self: &Rc<Self>) {
+        let mut items: Vec<Item> = self
+            .activity_entries()
+            .into_iter()
+            .map(|entry| {
+                let weak = Rc::downgrade(self);
+                let (host, session_id, block_id) = (entry.host, entry.session_id, entry.block_id);
+                Item::new(entry.title, move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.go_to_activity(&host, &session_id, &block_id);
+                    }
+                })
+                .detail(entry.place)
+                .shortcut(entry.note)
+                .group(entry.group)
+            })
+            .collect();
         if items.is_empty() {
             items.push(Item::new("No processes are reporting activity", || {}));
         }
         self.palette.open("Activity", items);
     }
+}
+
+/// One program in Activity.
+pub(crate) struct ActivityEntry {
+    /// The program, and what it says about its status.
+    pub title: String,
+    /// The session and tab it is in.
+    pub place: String,
+    /// How far along it is, or what it waits for. Empty if it didn't say.
+    pub note: String,
+    /// The heading it goes under.
+    pub group: String,
+    pub urgency: u8,
+    pub host: Rc<Host>,
+    pub session_id: String,
+    pub block_id: String,
 }
 
 /// A label for a host from its address: the host name without the user,
@@ -1196,6 +1442,31 @@ fn host_label(address: &str) -> String {
         "host".to_owned()
     } else {
         name.to_owned()
+    }
+}
+
+/// The icon for a picture that a script's question names for a row. A name
+/// this app doesn't know gets a generic picture.
+fn prompt_icon(name: &str) -> &'static str {
+    match name {
+        "" => "",
+        "document" => "text-x-generic-symbolic",
+        "folder" => "folder-symbolic",
+        "branch" => "rex-git-symbolic",
+        "terminal" => "utilities-terminal-symbolic",
+        "code" => "rex-code-symbolic",
+        "server" => "network-server-symbolic",
+        "database" => "rex-database-symbolic",
+        "package" => "package-x-generic-symbolic",
+        "globe" => "rex-globe-symbolic",
+        "link" => "insert-link-symbolic",
+        "person" => "avatar-default-symbolic",
+        "tag" => "rex-tag-symbolic",
+        "clock" => "document-open-recent-symbolic",
+        "star" => "starred-symbolic",
+        "gear" => "emblem-system-symbolic",
+        "plus" => "list-add-symbolic",
+        _ => "rex-item-symbolic",
     }
 }
 

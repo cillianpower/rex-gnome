@@ -11,6 +11,11 @@
     <file preprocess="xml-stripblanks">icons/scalable/actions/rex-agent-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/rex-repl-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/rex-build-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-code-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-database-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-globe-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-tag-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">icons/scalable/actions/rex-item-symbolic.svg</file>
     <file preprocess="xml-stripblanks" alias="icons/scalable/apps/io.github.grikomsn.RexGnome.svg">icons/hicolor/scalable/apps/io.github.grikomsn.RexGnome.svg</file>
   </gresource>
 </gresources>

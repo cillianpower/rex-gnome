@@ -35,4 +35,6 @@ To list the actions of the app, run `rex -C CLIENT actions`.
 
 ## Questions from Scripts
 
-A Lua script on the server can ask you a question. The app shows `rex.ui.input` and `rex.ui.pick` as dialogs. `rex.ui.pick` lets you pick one item only.
+A Lua script on the server can ask you a question. The app shows `rex.ui.input` and `rex.ui.pick` in the command palette.
+
+With `multiple = true`, `rex.ui.pick` lets you pick several items. Return ticks a row. Ctrl+Return sends the ticked rows.

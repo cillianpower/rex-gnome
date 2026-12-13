@@ -66,3 +66,15 @@ rex.unbind("ctrl+shift+e")
 Action names match Rex for Mac where both apps do the same thing, so one file works with both.
 
 To list the actions of this app, run `rex -C CLIENT actions`.
+
+## Hints for Key Sequences
+
+After the first key of a sequence, the app shows the keys that can follow. Press Escape to cancel the sequence.
+
+To turn the hints off, open **Settings > Terminal > Keyboard**. To see them on request, bind a key in the sequence to `client.key_hints.show`:
+
+```lua
+rex.bind("ctrl+b>shift+/", "client.key_hints.show")
+```
+
+When the server finds a problem in your bindings, the app shows it. **Diagnostics** in the command palette lists every problem.

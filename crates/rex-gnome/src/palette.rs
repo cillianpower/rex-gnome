@@ -19,9 +19,14 @@ pub struct Item {
     pub shortcut: String,
     /// A heading shown above the first row of each group.
     pub group: String,
+    /// The name of a picture to show before the title. Empty for none.
+    pub icon: String,
     pub activate: Rc<dyn Fn()>,
     /// What Ctrl+Return does with the row, such as changing its shortcut.
     pub alternate: Option<Rc<dyn Fn()>>,
+    /// Whether the row shows only while nothing is typed, so that typed
+    /// text can never choose it.
+    pub only_when_empty: bool,
 }
 
 impl Item {
@@ -31,8 +36,10 @@ impl Item {
             detail: String::new(),
             shortcut: String::new(),
             group: String::new(),
+            icon: String::new(),
             activate: Rc::new(activate),
             alternate: None,
+            only_when_empty: false,
         }
     }
 
@@ -56,9 +63,30 @@ impl Item {
         self.group = group.into();
         self
     }
+
+    /// Shows the row only while nothing is typed.
+    pub fn only_when_empty(mut self) -> Self {
+        self.only_when_empty = true;
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = icon.into();
+        self
+    }
 }
 
 type Submit = Rc<dyn Fn(String)>;
+
+/// A list where any number of rows can be ticked before the answer goes.
+struct Multiple {
+    /// Whether each item is ticked, in the order of the items.
+    checked: Vec<bool>,
+    /// The name of what Ctrl+Return does, such as `Stage`.
+    label: String,
+    /// Takes the indexes of the ticked items, in order.
+    confirm: Rc<dyn Fn(Vec<usize>)>,
+}
 
 #[derive(Default)]
 struct State {
@@ -70,10 +98,18 @@ struct State {
     submit: Option<Submit>,
     /// The label of the row that offers `submit`, such as `New Session`.
     submit_label: String,
+    /// Whether that row shows the label alone, without the typed text.
+    submit_fixed: bool,
+    /// Whether that row shows only once something is typed.
+    submit_needs_text: bool,
+    multiple: Option<Multiple>,
     on_close: Option<Rc<dyn Fn()>>,
     /// What to do when the palette closes without an answer, for a question
     /// that someone is waiting on.
     on_dismiss: Option<Rc<dyn Fn()>>,
+    /// Whether Ctrl+J and Ctrl+K move through the list. Otherwise Ctrl+K
+    /// deletes to the end of the line.
+    no_vim_keys: bool,
 }
 
 #[derive(Clone)]
@@ -202,12 +238,21 @@ impl Palette {
             move |_, key, _, state| {
                 let control = state.contains(gdk::ModifierType::CONTROL_MASK);
                 match key {
+                    gdk::Key::Return | gdk::Key::KP_Enter if control && palette.is_multiple() => {
+                        palette.confirm_checked();
+                    }
                     gdk::Key::Return | gdk::Key::KP_Enter if control => palette.alternate_selected(),
                     gdk::Key::Escape => palette.close(),
                     gdk::Key::Down => palette.move_selection(1),
                     gdk::Key::Up => palette.move_selection(-1),
-                    gdk::Key::n | gdk::Key::j if control => palette.move_selection(1),
-                    gdk::Key::p | gdk::Key::k if control => palette.move_selection(-1),
+                    gdk::Key::n if control => palette.move_selection(1),
+                    gdk::Key::p if control => palette.move_selection(-1),
+                    gdk::Key::j if control && palette.vim_keys() => palette.move_selection(1),
+                    gdk::Key::k if control && palette.vim_keys() => palette.move_selection(-1),
+                    gdk::Key::k if control => {
+                        let position = palette.entry.position();
+                        palette.entry.delete_text(position, -1);
+                    }
                     _ => return glib::Propagation::Proceed,
                 }
                 glib::Propagation::Stop
@@ -226,8 +271,33 @@ impl Palette {
             .collect()
     }
 
+    /// The titles of the ticked rows of a list that takes several, for
+    /// tests.
+    pub fn checked_titles(&self) -> Vec<String> {
+        let state = self.state.borrow();
+        let Some(multiple) = &state.multiple else {
+            return Vec::new();
+        };
+        state
+            .items
+            .iter()
+            .zip(&multiple.checked)
+            .filter(|(_, checked)| **checked)
+            .map(|(item, _)| item.title.clone())
+            .collect()
+    }
+
+    /// The text under the list, which says what the keys do.
+    pub fn footer_text(&self) -> String {
+        self.footer.text().to_string()
+    }
+
     pub fn is_open(&self) -> bool {
         self.root.is_visible()
+    }
+
+    fn is_multiple(&self) -> bool {
+        self.state.borrow().multiple.is_some()
     }
 
     /// Sets what happens after the palette closes, such as returning the
@@ -253,10 +323,84 @@ impl Palette {
         self.show(placeholder, "", items, Some(Rc::new(create)), create_label);
     }
 
+    /// Opens the palette over a list where Return ticks a row and
+    /// Ctrl+Return sends the ticked rows. `checked` says which rows start
+    /// ticked.
+    pub fn open_multiple(
+        &self,
+        placeholder: &str,
+        initial: &str,
+        items: Vec<Item>,
+        checked: Vec<bool>,
+        label: &str,
+        confirm: impl Fn(Vec<usize>) + 'static,
+    ) {
+        let mut checked = checked;
+        checked.resize(items.len(), false);
+        self.show(placeholder, initial, items, None, "");
+        self.state.borrow_mut().multiple = Some(Multiple {
+            checked,
+            label: label.to_owned(),
+            confirm: Rc::new(confirm),
+        });
+        self.refilter();
+    }
+
+    /// Asks for a new name for something. The field starts empty, with the
+    /// current name as its hint. `items` are rows to choose in place of
+    /// typing, such as one that restores a default name.
+    pub fn rename(&self, current: &str, items: Vec<Item>, label: &str, submit: impl Fn(String) + 'static) {
+        self.show(current, "", items, Some(Rc::new(submit)), label);
+        self.state.borrow_mut().submit_needs_text = true;
+        self.refilter();
+    }
+
+    /// Asks for one line of text, with a row that sends it. The row reads
+    /// `label`, or `Use` and the typed text when `label` is empty.
+    pub fn prompt_with_row(&self, placeholder: &str, initial: &str, label: &str, submit: impl Fn(String) + 'static) {
+        let fixed = !label.is_empty();
+        self.show(
+            placeholder,
+            initial,
+            Vec::new(),
+            Some(Rc::new(submit)),
+            if fixed { label } else { "Use" },
+        );
+        self.state.borrow_mut().submit_fixed = fixed;
+        self.refilter();
+    }
+
     /// Shows what is being asked above the field, until the palette closes.
     pub fn set_heading(&self, heading: &str) {
         self.heading.set_text(heading);
         self.heading.set_visible(!heading.is_empty());
+    }
+
+    /// Sets whether Ctrl+J and Ctrl+K move through the list.
+    pub fn set_vim_keys(&self, vim_keys: bool) {
+        self.state.borrow_mut().no_vim_keys = !vim_keys;
+    }
+
+    fn vim_keys(&self) -> bool {
+        !self.state.borrow().no_vim_keys
+    }
+
+    /// Moves the highlight down a row, or with a negative number up.
+    pub fn step(&self, rows: i32) {
+        if self.is_open() {
+            self.move_selection(rows);
+        }
+    }
+
+    /// The text in the field.
+    pub fn query(&self) -> String {
+        self.entry.text().to_string()
+    }
+
+    /// Puts text in the field of the open palette, as if it was typed.
+    pub fn set_query(&self, text: &str) {
+        self.entry.set_text(text);
+        self.entry.set_position(-1);
     }
 
     /// Sets what happens if the open palette closes without an answer.
@@ -281,6 +425,9 @@ impl Palette {
             state.items = items;
             state.submit = submit;
             state.submit_label = submit_label.to_owned();
+            state.submit_fixed = false;
+            state.submit_needs_text = false;
+            state.multiple = None;
         }
         self.entry.set_placeholder_text(Some(placeholder));
         self.entry.set_text(initial);
@@ -301,6 +448,7 @@ impl Palette {
             state.items.clear();
             state.shown.clear();
             state.submit = None;
+            state.multiple = None;
             (state.on_close.clone(), state.on_dismiss.take())
         };
         if let Some(on_dismiss) = on_dismiss {
@@ -313,6 +461,12 @@ impl Palette {
 
     fn refilter(&self) {
         let query = self.entry.text();
+        self.rebuild(&query, 0);
+    }
+
+    /// Lists the rows that match `query`, and highlights the one at
+    /// `selected`.
+    fn rebuild(&self, query: &str, selected: i32) {
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
@@ -322,40 +476,81 @@ impl Palette {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| matches(&item.title, &query) || matches(&item.detail, &query))
+            .filter(|(_, item)| {
+                if item.only_when_empty {
+                    query.trim().is_empty()
+                } else {
+                    matches(&item.title, query) || matches(&item.detail, query)
+                }
+            })
             .map(|(index, _)| index)
             .collect();
 
         let mut group = String::new();
         for &index in &shown {
             let item = &state.items[index];
-            let row = item_row(item, item.group != group && !item.group.is_empty());
+            let check = state.multiple.as_ref().map(|multiple| multiple.checked[index]);
+            let row = item_row(item, item.group != group && !item.group.is_empty(), check);
             group.clone_from(&item.group);
             self.list.append(&row);
         }
         // A row that makes something new from the typed text.
-        if state.submit.is_some() && !state.submit_label.is_empty() {
-            let title = if query.trim().is_empty() {
+        let submit_shown = !(state.submit_needs_text && query.trim().is_empty());
+        if state.submit.is_some() && !state.submit_label.is_empty() && submit_shown {
+            let title = if state.submit_fixed || query.trim().is_empty() {
                 state.submit_label.clone()
             } else {
                 format!("{} “{}”", state.submit_label, query.trim())
             };
-            self.list.append(&item_row(&Item::new(title, || {}), false));
+            self.list.append(&item_row(&Item::new(title, || {}), false, None));
         }
         let alternates = shown.iter().any(|&index| state.items[index].alternate.is_some());
         state.shown = shown;
+        let footer = match &state.multiple {
+            Some(multiple) => {
+                let count = multiple.checked.iter().filter(|checked| **checked).count();
+                let label = if multiple.label.is_empty() {
+                    "Confirm"
+                } else {
+                    &multiple.label
+                };
+                format!("{label} ({count})  Ctrl+Return      Tick  Return")
+            }
+            None if alternates => "Change Shortcut  Ctrl+Return      Run  Return".to_owned(),
+            None => String::new(),
+        };
         drop(state);
-        self.footer.set_visible(alternates);
-        self.footer.set_text(if alternates {
-            "Change Shortcut  Ctrl+Return      Run  Return"
-        } else {
-            ""
-        });
+        self.footer.set_visible(!footer.is_empty());
+        self.footer.set_text(&footer);
 
         self.scroller.set_visible(self.list.row_at_index(0).is_some());
-        if let Some(first) = self.list.row_at_index(0) {
-            self.list.select_row(Some(&first));
+        let row = self.list.row_at_index(selected).or_else(|| self.list.row_at_index(0));
+        if let Some(row) = row {
+            self.list.select_row(Some(&row));
         }
+    }
+
+    /// Sends the ticked rows of a list that takes several.
+    fn confirm_checked(&self) {
+        let answer = {
+            let state = self.state.borrow();
+            state.multiple.as_ref().map(|multiple| {
+                let ticked: Vec<usize> = multiple
+                    .checked
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, checked)| **checked)
+                    .map(|(index, _)| index)
+                    .collect();
+                (multiple.confirm.clone(), ticked)
+            })
+        };
+        let Some((confirm, ticked)) = answer else {
+            return;
+        };
+        self.state.borrow_mut().on_dismiss = None;
+        self.close();
+        confirm(ticked);
     }
 
     /// Runs the chosen row's Ctrl+Return action, after closing.
@@ -409,6 +604,24 @@ impl Palette {
     }
 
     fn activate_row(&self, index: i32) {
+        if self.is_multiple() {
+            // Return ticks the row. The list stays open for more.
+            {
+                let mut state = self.state.borrow_mut();
+                let item = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| state.shown.get(index).copied());
+                if let (Some(item), Some(multiple)) = (item, state.multiple.as_mut()) {
+                    multiple.checked[item] = !multiple.checked[item];
+                }
+            }
+            let query = self.entry.text();
+            let offset = self.scroller.vadjustment().value();
+            self.rebuild(&query, index);
+            self.scroller.vadjustment().set_value(offset);
+            self.entry.grab_focus_without_selecting();
+            return;
+        }
         let query = self.entry.text().trim().to_owned();
         let (item, submit) = {
             let state = self.state.borrow();
@@ -432,7 +645,9 @@ impl Palette {
     }
 }
 
-fn item_row(item: &Item, with_heading: bool) -> gtk::ListBoxRow {
+/// One row. `check` is whether the row is ticked, in a list that takes
+/// several.
+fn item_row(item: &Item, with_heading: bool, check: Option<bool>) -> gtk::ListBoxRow {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     if with_heading {
         let heading = gtk::Label::new(Some(&item.group));
@@ -443,6 +658,18 @@ fn item_row(item: &Item, with_heading: bool) -> gtk::ListBoxRow {
 
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     line.add_css_class("palette-row");
+    if let Some(checked) = check {
+        let mark = gtk::Image::from_icon_name("object-select-symbolic");
+        mark.add_css_class("palette-check");
+        // An empty mark keeps its place, so that the titles line up.
+        mark.set_opacity(if checked { 1.0 } else { 0.0 });
+        line.append(&mark);
+    }
+    if !item.icon.is_empty() {
+        let icon = gtk::Image::from_icon_name(&item.icon);
+        icon.add_css_class("palette-icon");
+        line.append(&icon);
+    }
     let title = gtk::Label::new(Some(&item.title));
     title.set_xalign(0.0);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);

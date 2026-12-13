@@ -487,6 +487,10 @@ impl PaneLayout {
         self.queue_allocate();
     }
 
+    pub fn gap(&self) -> f64 {
+        self.imp().gap.get()
+    }
+
     /// Sets the borders the pointer can drag to resize panes.
     pub fn set_handles(&self, handles: Vec<SplitHandle>) {
         self.imp().handles.replace(handles);

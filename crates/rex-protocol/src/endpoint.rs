@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use url::Url;
 
+/// The port a Rex server listens on when its address names none.
+pub const DEFAULT_PORT: u16 = 7297;
+
 /// The address of a Rex server.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Endpoint {
@@ -63,6 +66,50 @@ impl Endpoint {
         url.set_query(None);
         url.set_fragment(None);
         Ok(Self::Url(url))
+    }
+
+    /// The addresses to try for what a person typed, in order. An address
+    /// with a scheme is the only one. A bare host name tries HTTPS on port
+    /// 443, then HTTPS on port 7297, then HTTP on port 7297, as the `rex`
+    /// command does. A bare host name with a port tries HTTPS, then HTTP.
+    pub fn candidates(value: &str) -> Result<Vec<Self>, EndpointError> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(EndpointError::Empty);
+        }
+        if value.starts_with('/') || value.contains("://") {
+            return Self::parse(value).map(|endpoint| vec![endpoint]);
+        }
+        let secure = Self::parse(&format!("https://{value}"))?;
+        let Self::Url(url) = &secure else {
+            return Ok(vec![secure]);
+        };
+        let with = |scheme: &str, port: u16| {
+            // The user name before the host names an account, and stays.
+            let user = match url.username() {
+                "" => String::new(),
+                user => format!("{user}@"),
+            };
+            let host = url.host_str().unwrap_or_default();
+            Self::parse(&format!("{scheme}://{user}{host}:{port}"))
+        };
+        match url.port() {
+            Some(port) => Ok(vec![secure.clone(), with("http", port)?]),
+            None => Ok(vec![
+                secure.clone(),
+                with("https", DEFAULT_PORT)?,
+                with("http", DEFAULT_PORT)?,
+            ]),
+        }
+    }
+
+    /// The account to ask a login server for: the user name before the
+    /// host, as in `https://root@build.example.ts.net`.
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::Url(url) if !url.username().is_empty() => Some(url.username()),
+            _ => None,
+        }
     }
 
     /// The local server: `$REX_SERVER` if set, else the default socket of the
@@ -146,5 +193,40 @@ mod tests {
             Err(EndpointError::UnsupportedScheme(_))
         ));
         assert!(matches!(Endpoint::parse("  "), Err(EndpointError::Empty)));
+    }
+
+    #[test]
+    fn a_bare_host_name_stands_for_several_addresses() {
+        let all = |value: &str| -> Vec<String> {
+            Endpoint::candidates(value)
+                .unwrap()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(
+            all("build.example.ts.net"),
+            [
+                "https://build.example.ts.net",
+                "https://build.example.ts.net:7297",
+                "http://build.example.ts.net:7297"
+            ]
+        );
+        assert_eq!(all("10.0.0.5:9000"), ["https://10.0.0.5:9000", "http://10.0.0.5:9000"]);
+        assert_eq!(all("http://10.0.0.5:7297"), ["http://10.0.0.5:7297"]);
+        assert_eq!(all("/run/rex/server.sock"), ["unix:///run/rex/server.sock"]);
+        assert_eq!(
+            all("root@build.example.ts.net")[2],
+            "http://root@build.example.ts.net:7297"
+        );
+    }
+
+    #[test]
+    fn keeps_the_account_out_of_the_websocket_address() {
+        let account = Endpoint::parse("https://root@build.example.ts.net").unwrap();
+        assert_eq!(account.account(), Some("root"));
+        assert_eq!(account.ws_url("/api/control"), "wss://build.example.ts.net/api/control");
+        assert_eq!(Endpoint::parse("https://build.example.ts.net").unwrap().account(), None);
+        assert_eq!(Endpoint::parse("/run/rex/server.sock").unwrap().account(), None);
     }
 }

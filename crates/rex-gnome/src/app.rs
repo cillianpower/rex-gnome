@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio, glib, pango};
+use gtk::{gdk, glib, pango};
 use rex_protocol::types::{Rect, WindowView};
 use rex_protocol::{ClientInfo, ControlClient, Endpoint, TERMINAL_CREATOR};
 use serde_json::{Value, json};
@@ -23,13 +23,12 @@ use crate::palette::Palette;
 use crate::pane::{Pane, PaneAction};
 use crate::settings::{ColorScheme, Settings};
 use crate::style;
-use crate::terminal::{Handlers, Input};
+use crate::terminal::{Handlers, Input, Options, PaddingColor, SelectionColor, Spacing};
 use crate::theme::{self, TerminalTheme};
 
 /// Space between panes and around them, in pixels.
 const PANE_GAP: f64 = 8.0;
 
-const DEFAULT_FONT: &str = "Monospace 11";
 const MIN_FONT_SIZE: i32 = 6;
 const MAX_FONT_SIZE: i32 = 40;
 
@@ -63,6 +62,13 @@ pub fn open_window(application: &adw::Application) -> Rc<App> {
         Some(address) => app.add_host("This Computer", address, None),
         None => tracing::error!("no local server: set REX_SERVER or XDG_RUNTIME_DIR"),
     }
+    // The hosts the app keeps itself, for a machine with no Rex server.
+    for host in crate::own_hosts::load() {
+        match Address::parse(&host.address) {
+            Some(address) => app.add_host(&host.label, address, Some(host.list_id())),
+            None => tracing::warn!(address = %host.address, "skipping a host with an address this app can't use"),
+        }
+    }
     WINDOWS.with_borrow_mut(|windows| windows.push(app.clone()));
     app
 }
@@ -82,6 +88,17 @@ pub struct App {
     pub(crate) sidebar_filter: gtk::SearchEntry,
     session_label: gtk::Label,
     host_label: gtk::Label,
+    /// The toolbar, and the view that holds it above or below the panes.
+    header: adw::HeaderBar,
+    content_view: adw::ToolbarView,
+    /// The toolbar layout that is in effect, to act only when the setting
+    /// changes.
+    applied_layout: RefCell<String>,
+    /// Whether the layout was put into effect at least once.
+    layout_applied: Cell<bool>,
+    /// Whether the pointer or Reveal Toolbar is showing a toolbar that the
+    /// settings hide.
+    toolbar_revealed: Cell<bool>,
     tabs: gtk::Box,
     tab_scroller: gtk::ScrolledWindow,
     title: gtk::Label,
@@ -103,6 +120,10 @@ pub struct App {
     /// Chips for the tab's minimized floating panes.
     pub(crate) chips: gtk::Box,
     attention_dot: gtk::Box,
+    /// A card that lists the keys that can come next in a key sequence.
+    key_hints: gtk::Box,
+    /// What the card lists, for the state dump.
+    shown_hints: RefCell<Vec<String>>,
     pub(crate) palette: Palette,
     pub(crate) toasts: adw::ToastOverlay,
     /// The text of the last toast, for the state dump.
@@ -149,6 +170,18 @@ pub struct App {
     pub(crate) forwards: RefCell<Vec<(String, tokio::process::Child)>>,
     /// Whether this is the quick terminal's window.
     pub(crate) quick_terminal: Cell<bool>,
+    /// The rows of the menu that is open, for the state dump.
+    pub(crate) open_menu: RefCell<Option<crate::menus::OpenMenu>>,
+    /// Whether the sidebar lists Activity in place of the sessions.
+    pub(crate) sidebar_activity: Cell<bool>,
+    /// Which hosts the sidebar leaves out.
+    host_filter: RefCell<HostFilter>,
+    /// The links opened, for the state dump.
+    pub(crate) opened_links: RefCell<Vec<String>>,
+    /// How many panes each tab had when it was last shown, by window ID.
+    pane_counts: RefCell<HashMap<String, usize>>,
+    /// The client label that the hosts were last told.
+    applied_label: RefCell<String>,
     /// The toast on screen, for dismissing it.
     pub(crate) current_toast: RefCell<Option<adw::Toast>>,
 }
@@ -179,6 +212,26 @@ impl App {
         sidebar_view.add_top_bar(&sidebar_header);
         sidebar_view.add_top_bar(&sidebar_filter);
         sidebar_view.set_content(Some(&sidebar_scroller));
+        // Under the list: which hosts it shows, and buttons that add to it.
+        let host_filter_button = gtk::MenuButton::new();
+        host_filter_button.set_icon_name("view-list-symbolic");
+        host_filter_button.set_tooltip_text(Some("Filter Hosts"));
+        host_filter_button.add_css_class("flat");
+        let new_session_button = gtk::Button::from_icon_name("tab-new-symbolic");
+        new_session_button.set_tooltip_text(Some("New Session"));
+        new_session_button.add_css_class("flat");
+        let add_host_button = gtk::Button::from_icon_name("list-add-symbolic");
+        add_host_button.set_tooltip_text(Some("Add Remote Host…"));
+        add_host_button.add_css_class("flat");
+        let sidebar_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        sidebar_bar.add_css_class("sidebar-bar");
+        let sidebar_bar_space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        sidebar_bar_space.set_hexpand(true);
+        sidebar_bar.append(&host_filter_button);
+        sidebar_bar.append(&sidebar_bar_space);
+        sidebar_bar.append(&new_session_button);
+        sidebar_bar.append(&add_host_button);
+        sidebar_view.add_bottom_bar(&sidebar_bar);
 
         // The toolbar: the session switcher, then the session's tabs.
         let header = adw::HeaderBar::new();
@@ -280,13 +333,22 @@ impl App {
         center.set_visible_child_name(if settings.show_sidebar { "title" } else { "tabs" });
 
         let palette = Palette::new();
+        let key_hints = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        key_hints.add_css_class("key-hints");
+        key_hints.set_halign(gtk::Align::Center);
+        key_hints.set_valign(gtk::Align::End);
+        key_hints.set_margin_bottom(28);
+        key_hints.set_can_target(false);
+        key_hints.set_visible(false);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&split));
+        overlay.add_overlay(&key_hints);
         overlay.add_overlay(&palette.root);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
 
+        let applied_label = settings.client_label.clone();
         let app = Rc::new(Self {
             window,
             split,
@@ -294,6 +356,11 @@ impl App {
             sidebar_filter,
             session_label,
             host_label,
+            header,
+            content_view,
+            applied_layout: RefCell::new("above".to_owned()),
+            layout_applied: Cell::new(false),
+            toolbar_revealed: Cell::new(false),
             tabs,
             tab_scroller,
             title,
@@ -308,6 +375,8 @@ impl App {
             sidebar_drag_start: Cell::new(None),
             chips,
             attention_dot,
+            key_hints,
+            shown_hints: RefCell::default(),
             palette,
             toasts,
             last_toast: RefCell::default(),
@@ -317,7 +386,7 @@ impl App {
             focused_block: RefCell::new(None),
             settings: RefCell::new(settings),
             theme: RefCell::new(Rc::new(theme::default_for(false))),
-            font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
+            font: RefCell::new(pango::FontDescription::from_string("Monospace 11")),
             font_zoom: Cell::new(0),
             pending_keys: RefCell::new(Vec::new()),
             modes: RefCell::new(Vec::new()),
@@ -332,10 +401,27 @@ impl App {
             nav_cursor: Cell::new(None),
             forwards: RefCell::default(),
             quick_terminal: Cell::new(false),
+            open_menu: RefCell::default(),
+            sidebar_activity: Cell::new(false),
+            host_filter: RefCell::default(),
+            opened_links: RefCell::default(),
+            pane_counts: RefCell::default(),
+            applied_label: RefCell::new(applied_label),
             current_toast: RefCell::default(),
         });
 
+        // The list of hosts to show is made each time the button opens it.
+        host_filter_button.set_create_popup_func({
+            let weak = Rc::downgrade(&app);
+            move |button| {
+                if let Some(app) = weak.upgrade() {
+                    button.set_popover(Some(&app.host_filter_popover()));
+                }
+            }
+        });
         for (button, action) in [
+            (&new_session_button, "session.new"),
+            (&add_host_button, "client.host.add"),
             (&sidebar_button, "client.sidebar.toggle"),
             (&session_button, "session.switch"),
             (&new_tab_button, "client.tab.new"),
@@ -371,6 +457,17 @@ impl App {
                 app.queue_refresh();
             }
         ));
+
+        // A toolbar that shows on hover comes when the pointer reaches the
+        // edge of the window it is at, and goes when the pointer leaves it.
+        let pointer = gtk::EventControllerMotion::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        pointer.connect_motion(glib::clone!(
+            #[weak]
+            app,
+            move |_, _, y| app.pointer_moved(y)
+        ));
+        app.window.add_controller(pointer);
 
         // Shortcuts are read before the terminal sees the key, because the
         // terminal takes every key it is given.
@@ -473,10 +570,13 @@ impl App {
                     .sidebar
                     .row_at_y(y as i32)
                     .and_then(|row| usize::try_from(row.index()).ok());
-                let is_tab = index.is_some_and(|index| {
-                    matches!(app.sidebar_items.borrow().get(index), Some(SidebarItem::Tab { .. }))
+                let movable = index.is_some_and(|index| {
+                    matches!(
+                        app.sidebar_items.borrow().get(index),
+                        Some(SidebarItem::Tab { .. } | SidebarItem::Session { .. })
+                    )
                 });
-                app.sidebar_drag_start.set(index.filter(|_| is_tab));
+                app.sidebar_drag_start.set(index.filter(|_| movable));
             }
         ));
         sidebar_drag.connect_drag_update(glib::clone!(
@@ -516,7 +616,12 @@ impl App {
                     row.remove_css_class("dragging");
                 }
                 if let Some((_, start_y)) = gesture.start_point() {
-                    app.drop_sidebar_tab(index, start_y + dy);
+                    let session = matches!(app.sidebar_items.borrow().get(index), Some(SidebarItem::Session { .. }));
+                    if session {
+                        app.drop_sidebar_session(index, start_y + dy);
+                    } else {
+                        app.drop_sidebar_tab(index, start_y + dy);
+                    }
                 }
             }
         ));
@@ -663,15 +768,32 @@ impl App {
         let theme = Rc::new(theme::find(name, dark));
         let theme_changed = **self.theme.borrow() != *theme;
         self.theme.replace(theme.clone());
-        style::load(&theme, settings.inactive_pane_opacity);
+        style::load(
+            &theme,
+            &style::Look {
+                tint: settings.tint,
+                inactive_opacity: settings.inactive_pane_opacity,
+                inactive_surface: settings.inactive_surface_opacity,
+                active_border: settings
+                    .active_border
+                    .then(|| (settings.active_border_color.clone(), settings.active_border_opacity)),
+                animate_border: settings.active_border_animation != "off",
+                sidebar_text_size: settings.sidebar_text_size,
+            },
+        );
+        self.apply_layout(&settings);
 
-        let mut font = if settings.font.is_empty() {
-            system_monospace_font()
-        } else {
-            pango::FontDescription::from_string(&settings.font)
-        };
-        if font.size() <= 0 {
-            font.set_size(11 * pango::SCALE);
+        let mut font = settings.font_description();
+        // Pango takes the fonts to fall back on as more families.
+        let fallbacks: Vec<&str> = settings
+            .fallback_fonts
+            .split(',')
+            .map(str::trim)
+            .filter(|family| !family.is_empty())
+            .collect();
+        if !fallbacks.is_empty() {
+            let family = font.family().map(|family| family.to_string()).unwrap_or_default();
+            font.set_family(&format!("{family},{}", fallbacks.join(",")));
         }
         let size =
             (font.size() + self.font_zoom.get()).clamp(MIN_FONT_SIZE * pango::SCALE, MAX_FONT_SIZE * pango::SCALE);
@@ -681,11 +803,130 @@ impl App {
         for pane in self.panes.borrow().values() {
             self.style_pane(pane);
         }
+        self.palette.set_vim_keys(settings.list_vim_keys);
+        crate::ssh::set_agent_socket(
+            (settings.ssh_agent == "custom" && !settings.ssh_agent_socket.trim().is_empty())
+                .then(|| settings.ssh_agent_socket.trim().to_owned()),
+        );
+        // Tell the servers when the app's label changed.
+        if *self.applied_label.borrow() != settings.client_label {
+            self.applied_label.replace(settings.client_label.clone());
+            for host in self.hosts.borrow().iter() {
+                if let Some(client) = host.client() {
+                    drop(client.request("client.set_label", json!({"label": self.client_label()})));
+                }
+            }
+        }
         if theme_changed {
             self.retheme_owned_blocks();
             if self.window.is_active() {
                 self.claim_visible_blocks(true);
             }
+        }
+    }
+
+    /// Puts the toolbar and the sidebar where the settings say, and sets
+    /// how panes are set apart.
+    fn apply_layout(self: &Rc<Self>, settings: &Settings) {
+        let layout = settings.toolbar_layout.as_str();
+        let changed = *self.applied_layout.borrow() != layout;
+        // When the window opens, the sidebar is as it was left, whatever
+        // the layout.
+        let first = !self.layout_applied.replace(true);
+        if changed {
+            let was_below = *self.applied_layout.borrow() == "below";
+            self.applied_layout.replace(layout.to_owned());
+            // The toolbar goes above the panes or below them.
+            if (layout == "below") != was_below {
+                self.content_view.remove(&self.header);
+                if layout == "below" {
+                    self.content_view.add_bottom_bar(&self.header);
+                } else {
+                    self.content_view.add_top_bar(&self.header);
+                }
+            }
+            // A layout with a sidebar shows it, and one without hides it.
+            // The sidebar button still shows and hides it after that.
+            self.split.set_sidebar_position(if layout == "right" {
+                gtk::PackType::End
+            } else {
+                gtk::PackType::Start
+            });
+            if !self.quick_terminal.get() && !first {
+                self.split.set_show_sidebar(layout == "left" || layout == "right");
+            }
+        }
+        let swipe = settings.sidebar_swipe != "off";
+        self.split.set_enable_show_gesture(swipe);
+        self.split.set_enable_hide_gesture(swipe);
+        self.update_toolbar_visibility();
+
+        let compact = settings.pane_density == "compact";
+        let gap = if compact { 1.0 } else { PANE_GAP };
+        let margin = if compact { 0 } else { (PANE_GAP / 2.0) as i32 };
+        self.layout.set_gap(gap);
+        self.layout.set_margin_start(margin);
+        self.layout.set_margin_end(margin);
+        self.layout.set_margin_bottom(margin);
+        // The toolbar is the space above the panes, unless it is below.
+        self.layout.set_margin_top(if layout == "below" { margin } else { 0 });
+        if compact {
+            self.layout.add_css_class("compact");
+        } else {
+            self.layout.remove_css_class("compact");
+        }
+
+        let (horizontal, vertical) = match settings.chip_corner.as_str() {
+            "bottom_left" => (gtk::Align::Start, gtk::Align::End),
+            "top_right" => (gtk::Align::End, gtk::Align::Start),
+            "top_left" => (gtk::Align::Start, gtk::Align::Start),
+            _ => (gtk::Align::End, gtk::Align::End),
+        };
+        self.chips.set_halign(horizontal);
+        self.chips.set_valign(vertical);
+    }
+
+    /// Shows the toolbar when the settings say to, or while it is revealed.
+    fn update_toolbar_visibility(&self) {
+        let always = self.settings.borrow().toolbar_behavior == "always_show";
+        let shown = always || self.toolbar_revealed.get();
+        self.content_view.set_reveal_top_bars(shown);
+        self.content_view.set_reveal_bottom_bars(shown);
+    }
+
+    /// Shows a toolbar that the settings hide, for a few seconds.
+    pub(crate) fn reveal_toolbar(self: &Rc<Self>) {
+        self.toolbar_revealed.set(true);
+        self.update_toolbar_visibility();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            if let Some(app) = weak.upgrade() {
+                app.toolbar_revealed.set(false);
+                app.update_toolbar_visibility();
+            }
+        });
+    }
+
+    /// Shows a toolbar that shows on hover while the pointer is at its
+    /// edge of the window, or over it.
+    fn pointer_moved(&self, y: f64) {
+        if self.settings.borrow().toolbar_behavior != "on_hover" {
+            return;
+        }
+        const EDGE: f64 = 4.0;
+        let below = *self.applied_layout.borrow() == "below";
+        let bar = f64::from(self.header.height().max(1));
+        // The distance from the edge the toolbar is at.
+        let distance = if below { f64::from(self.window.height()) - y } else { y };
+        let revealed = self.toolbar_revealed.get();
+        let wanted = if revealed {
+            distance <= bar + EDGE
+        } else {
+            distance <= EDGE
+        };
+        if wanted != revealed {
+            self.toolbar_revealed.set(wanted);
+            self.update_toolbar_visibility();
         }
     }
 
@@ -724,12 +965,45 @@ impl App {
         let settings = self.settings.borrow();
         pane.terminal.set_theme(self.theme());
         pane.terminal.set_font(&self.font.borrow());
-        pane.terminal.set_line_height(settings.line_height);
-        pane.terminal.set_copy_on_select(settings.copy_on_select);
-        pane.terminal
-            .set_cursor_default(&settings.cursor_style, settings.cursor_blink);
-        pane.terminal.set_open_links(settings.open_links);
-        pane.set_header_visible(settings.pane_headers);
+        pane.terminal.set_options(self.terminal_options(&settings));
+        pane.set_header_behavior(&settings.pane_headers);
+    }
+
+    /// The settings that a terminal draws and behaves by.
+    fn terminal_options(&self, settings: &Settings) -> Options {
+        let dark = self.theme().is_dark();
+        let (bold, italic) = match settings.bold_italic.as_str() {
+            "bold_only" => (true, false),
+            "italic_only" => (false, true),
+            "neither" => (false, false),
+            _ => (true, true),
+        };
+        Options {
+            padding_x: settings.padding_x as f32,
+            padding_y: settings.padding_y as f32,
+            padding_color: PaddingColor::parse(&settings.padding_color),
+            line_height: settings.line_height as f32,
+            spacing: Spacing::parse(&settings.character_spacing),
+            ligatures: settings.ligatures,
+            bold,
+            italic,
+            smoothing: settings.font_smoothing,
+            contrast: settings.contrast,
+            force_palette: settings.force_palette,
+            bold_bright: match settings.bold_bright.as_str() {
+                "always" => true,
+                "light_themes" => !dark,
+                "dark_themes" => dark,
+                _ => false,
+            },
+            cursor_style: Options::cursor_style(&settings.cursor_style),
+            cursor_blink: settings.cursor_blink_interval(),
+            cursor_force: settings.cursor_force,
+            selection_foreground: SelectionColor::parse(&settings.selection_foreground),
+            selection_background: SelectionColor::parse(&settings.selection_background),
+            copy_on_select: settings.copy_on_select,
+            open_links: settings.open_links,
+        }
     }
 
     /// Connects to a server and shows what is on it.
@@ -739,7 +1013,7 @@ impl App {
             platform: "linux".to_owned(),
             name: "Rex for GNOME (unofficial)".to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            label: glib::host_name().to_string().into(),
+            label: Some(self.client_label()),
         };
         let host = Host::new(label, address, list_id, info);
         self.hosts.borrow_mut().push(host.clone());
@@ -750,6 +1024,15 @@ impl App {
             }
         });
         self.queue_refresh();
+    }
+
+    /// The name other clients know this app by: the one in the settings,
+    /// or the computer's name.
+    pub(crate) fn client_label(&self) -> String {
+        match self.settings.borrow().client_label.trim() {
+            "" => glib::host_name().to_string(),
+            label => label.to_owned(),
+        }
     }
 
     /// The server on this machine, which keeps the list of other hosts.
@@ -798,10 +1081,13 @@ impl App {
                 .borrow()
                 .iter()
                 .filter(|host| {
+                    // A host the app keeps itself is not the server's to
+                    // remove.
                     host.list_id.as_ref().is_some_and(|id| {
-                        !listed
-                            .iter()
-                            .any(|(listed_id, _, address)| listed_id == id && *address == host.address)
+                        !id.starts_with(crate::own_hosts::ID_PREFIX)
+                            && !listed
+                                .iter()
+                                .any(|(listed_id, _, address)| listed_id == id && *address == host.address)
                     })
                 })
                 .cloned()
@@ -834,6 +1120,16 @@ impl App {
                 self.queue_refresh();
             }
             Change::Sessions | Change::View | Change::Block | Change::Keymap => self.queue_refresh(),
+            Change::KeymapProblems => {
+                // The window in use says so, not every window at once.
+                let problems = host.keymap_problems();
+                if let (true, Some(first)) = (self.window.is_active() || all().len() == 1, problems.first()) {
+                    self.toast(&match problems.len() {
+                        1 => format!("Key bindings: {first}"),
+                        count => format!("Key bindings: {first} And {} more, in Diagnostics.", count - 1),
+                    });
+                }
+            }
             Change::Bell => gtk::prelude::WidgetExt::display(&self.window).beep(),
             Change::Clipboard {
                 session_id,
@@ -841,9 +1137,7 @@ impl App {
                 id,
                 text,
             } => self.program_copied(host, session_id, block_id, id, text),
-            Change::OpenUrl(url) => {
-                gtk::UriLauncher::new(&url).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
-            }
+            Change::OpenUrl(url) => self.open_link(&url),
             Change::Notify {
                 title,
                 body,
@@ -957,6 +1251,47 @@ impl App {
         self.refresh_attention();
     }
 
+    /// What a tab shows about its programs, as far as the settings let
+    /// tabs show it, or that the tab is marked to look at later.
+    pub(crate) fn tab_status(&self, session: &Session, window: &WindowView) -> Option<TabStatus> {
+        let settings = self.settings.borrow();
+        let status = window
+            .blocks()
+            .filter_map(|block| session.blocks.get(&block.block_id))
+            .filter_map(|meta| meta.status())
+            .filter(|status| settings.tab_activity && settings.status_activity(&status.state).tabs)
+            .max_by_key(|status| status.urgency())
+            .and_then(|status| {
+                let state = match status.state.as_str() {
+                    "blocked" => "blocked",
+                    "error" => "error",
+                    "working" => "working",
+                    "done" => "done",
+                    _ => return None,
+                };
+                Some(TabStatus {
+                    state,
+                    kind: status.kind.clone(),
+                    progress: status.progress,
+                    message: status.message.clone(),
+                })
+            });
+        status.or_else(|| {
+            self.unread.borrow().contains(&window.window_id).then(|| TabStatus {
+                state: "unread",
+                kind: String::new(),
+                progress: None,
+                message: String::new(),
+            })
+        })
+    }
+
+    /// A tab's title: the one the session gives it, or with Prefer
+    /// Generated Titles the program in front and its directory.
+    pub(crate) fn window_title(&self, session: &Session, window: &WindowView) -> String {
+        session.window_title_with(window, self.settings.borrow().prefer_generated_titles)
+    }
+
     /// Shows a dot on the Activity button while a program is waiting on
     /// the user or has failed.
     fn refresh_attention(self: &Rc<Self>) {
@@ -983,6 +1318,148 @@ impl App {
         }
     }
 
+    /// The check boxes that choose which hosts the sidebar shows.
+    fn host_filter_popover(self: &Rc<Self>) -> gtk::Popover {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        content.set_margin_top(6);
+        content.set_margin_bottom(6);
+        content.set_margin_start(6);
+        content.set_margin_end(6);
+        let filter = self.host_filter.borrow().clone();
+        let all = gtk::CheckButton::with_label("All Hosts");
+        let online = gtk::CheckButton::with_label("Online Hosts");
+        online.set_group(Some(&all));
+        all.set_active(!filter.online_only);
+        online.set_active(filter.online_only);
+        let weak = Rc::downgrade(self);
+        online.connect_toggled(move |online| {
+            if let Some(app) = weak.upgrade() {
+                app.host_filter.borrow_mut().online_only = online.is_active();
+                app.queue_refresh();
+            }
+        });
+        content.append(&all);
+        content.append(&online);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        for host in self.hosts.borrow().iter() {
+            let check = gtk::CheckButton::with_label(&host.label);
+            check.set_active(!filter.hidden.contains(&host.label));
+            let weak = Rc::downgrade(self);
+            let label = host.label.clone();
+            check.connect_toggled(move |check| {
+                if let Some(app) = weak.upgrade() {
+                    {
+                        let mut filter = app.host_filter.borrow_mut();
+                        if check.is_active() {
+                            filter.hidden.remove(&label);
+                        } else {
+                            filter.hidden.insert(label.clone());
+                        }
+                    }
+                    app.queue_refresh();
+                }
+            });
+            content.append(&check);
+        }
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&content));
+        popover
+    }
+
+    /// Leaves a host out of the sidebar, or shows it again.
+    pub(crate) fn set_host_shown(self: &Rc<Self>, label: &str, shown: bool) {
+        {
+            let mut filter = self.host_filter.borrow_mut();
+            if shown {
+                filter.hidden.remove(label);
+            } else {
+                filter.hidden.insert(label.to_owned());
+            }
+        }
+        self.queue_refresh();
+    }
+
+    /// Shows only the hosts that are connected, or every host.
+    pub(crate) fn set_online_hosts_only(self: &Rc<Self>, online_only: bool) {
+        self.host_filter.borrow_mut().online_only = online_only;
+        self.queue_refresh();
+    }
+
+    /// The text of each row of the sidebar and where it is in the window,
+    /// for tests.
+    fn sidebar_rows(&self) -> Vec<Value> {
+        if !self.split.shows_sidebar() {
+            return Vec::new();
+        }
+        let (offset_x, offset_y) = self.window.surface_transform();
+        let mut rows = Vec::new();
+        let mut index = 0;
+        while let Some(row) = self.sidebar.row_at_index(index) {
+            let bounds = row.compute_bounds(&self.window).map(|bounds| {
+                [
+                    f64::from(bounds.x()) + offset_x,
+                    f64::from(bounds.y()) + offset_y,
+                    f64::from(bounds.width()),
+                    f64::from(bounds.height()),
+                ]
+            });
+            rows.push(json!({"text": row.widget_name().to_string(), "bounds": bounds}));
+            index += 1;
+        }
+        rows
+    }
+
+    fn append_sidebar_row(&self, items: &mut Vec<SidebarItem>, row: &gtk::ListBoxRow, text: &str, item: SidebarItem) {
+        row.set_widget_name(text);
+        self.sidebar.append(row);
+        items.push(item);
+    }
+
+    /// Fills the sidebar with the programs that report a status.
+    fn refresh_sidebar_activity(self: &Rc<Self>, items: &mut Vec<SidebarItem>) {
+        let heading = sidebar_note("Activity");
+        heading.add_css_class("sidebar-host");
+        self.append_sidebar_row(items, &heading, "Activity", SidebarItem::Other);
+        let entries = self.activity_entries();
+        if entries.is_empty() {
+            let row = sidebar_note("No processes are reporting activity");
+            self.append_sidebar_row(items, &row, "No processes are reporting activity", SidebarItem::Other);
+            return;
+        }
+        let mut group = String::new();
+        for entry in entries {
+            if entry.group != group {
+                group.clone_from(&entry.group);
+                let row = sidebar_session_row(&group, false);
+                self.append_sidebar_row(items, &row, &group, SidebarItem::Other);
+            }
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            content.add_css_class("sidebar-tab");
+            content.add_css_class("sidebar-activity");
+            let title = gtk::Label::new(Some(&entry.title));
+            title.set_xalign(0.0);
+            title.set_ellipsize(pango::EllipsizeMode::End);
+            let place = match entry.note.is_empty() {
+                true => entry.place.clone(),
+                false => format!("{} · {}", entry.note, entry.place),
+            };
+            let place = gtk::Label::new(Some(&place));
+            place.set_xalign(0.0);
+            place.set_ellipsize(pango::EllipsizeMode::End);
+            place.add_css_class("dim-label");
+            place.add_css_class("caption");
+            content.append(&title);
+            content.append(&place);
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&content));
+            self.on_row_click(&row, {
+                let (host, session_id, block_id) = (entry.host, entry.session_id, entry.block_id);
+                move |app| app.go_to_activity(&host, &session_id, &block_id)
+            });
+            self.append_sidebar_row(items, &row, &entry.title, SidebarItem::Other);
+        }
+    }
+
     fn refresh_sidebar(self: &Rc<Self>) {
         if !self.split.shows_sidebar() {
             return;
@@ -991,15 +1468,53 @@ impl App {
             self.sidebar.remove(&row);
         }
         let mut items = Vec::new();
+        if self.sidebar_activity.get() {
+            self.refresh_sidebar_activity(&mut items);
+            self.sidebar_items.replace(items);
+            return;
+        }
         let selection = self.selection.borrow().clone();
-        for host in self.hosts.borrow().iter() {
+        let host_filter = self.host_filter.borrow().clone();
+        let hosts = self.hosts.borrow().clone();
+        let shown: Vec<&Rc<Host>> = hosts
+            .iter()
+            .filter(|host| !host_filter.hidden.contains(&host.label))
+            .filter(|host| !host_filter.online_only || host.state() == ConnectionState::Connected)
+            .collect();
+        if shown.is_empty() && !hosts.is_empty() {
+            let text = if hosts.iter().all(|host| host_filter.hidden.contains(&host.label)) {
+                "No hosts are selected"
+            } else {
+                "All hosts are offline"
+            };
+            self.append_sidebar_row(&mut items, &sidebar_note(text), text, SidebarItem::Other);
+        }
+        for host in shown {
             let state = match host.state() {
                 ConnectionState::Connected => String::new(),
                 ConnectionState::Connecting => "Connecting…".to_owned(),
+                ConnectionState::Disconnected(_) if host.is_paused() => "Disconnected".to_owned(),
                 ConnectionState::Disconnected(_) => "Offline".to_owned(),
             };
-            self.sidebar.append(&sidebar_host_row(&host.label, &state));
-            items.push(SidebarItem::Other);
+            let connected = host.state() == ConnectionState::Connected;
+            let (host_row, new_session) = sidebar_host_row(&host.label, &state, connected);
+            new_session.connect_clicked({
+                let (weak, host) = (Rc::downgrade(self), host.clone());
+                move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.new_session(&host, None);
+                    }
+                }
+            });
+            crate::menus::on_right_click(&host_row, {
+                let (weak, host, row) = (Rc::downgrade(self), host.clone(), host_row.clone());
+                move |x, y| {
+                    if let Some(app) = weak.upgrade() {
+                        app.show_menu(&row, x, y, app.host_menu(&host));
+                    }
+                }
+            });
+            self.append_sidebar_row(&mut items, &host_row, &host.label, SidebarItem::Other);
 
             let filter = self.sidebar_filter.text().to_lowercase();
             let sessions = host.sessions();
@@ -1012,23 +1527,47 @@ impl App {
                     .view
                     .windows
                     .iter()
-                    .filter(|window| session_matches || session.window_title(window).to_lowercase().contains(&filter))
+                    .filter(|window| {
+                        session_matches || self.window_title(session, window).to_lowercase().contains(&filter)
+                    })
                     .collect();
                 if !session_matches && matching_tabs.is_empty() {
                     continue;
                 }
                 let collapsed = filter.is_empty() && self.collapsed.borrow().contains(&session.id);
-                let header = sidebar_session_row(&session.label, collapsed);
+                let (header, new_tab) = sidebar_session_buttons(&session.label, collapsed);
+                new_tab.connect_clicked({
+                    let (weak, host, session_id) = (Rc::downgrade(self), host.clone(), session.id.clone());
+                    move |_| {
+                        if let Some(app) = weak.upgrade() {
+                            app.select(&host, &session_id);
+                            app.run("client.tab.new", &Value::Null);
+                        }
+                    }
+                });
                 self.on_row_click(&header, {
                     let host = host.clone();
                     let session_id = session.id.clone();
                     move |app| app.select(&host, &session_id)
                 });
-                self.sidebar.append(&header);
-                items.push(SidebarItem::Session {
-                    host: host.clone(),
-                    session_id: session.id.clone(),
+                crate::menus::on_right_click(&header, {
+                    let (weak, host, session_id, row) =
+                        (Rc::downgrade(self), host.clone(), session.id.clone(), header.clone());
+                    move |x, y| {
+                        if let Some(app) = weak.upgrade() {
+                            app.show_menu(&row, x, y, app.session_menu(&host, &session_id));
+                        }
+                    }
                 });
+                self.append_sidebar_row(
+                    &mut items,
+                    &header,
+                    &session.label,
+                    SidebarItem::Session {
+                        host: host.clone(),
+                        session_id: session.id.clone(),
+                    },
+                );
 
                 if collapsed {
                     continue;
@@ -1036,9 +1575,14 @@ impl App {
                 for window in matching_tabs {
                     let is_active =
                         is_selected && session.view.active_window_id.as_deref() == Some(window.window_id.as_str());
-                    let status = tab_status(session, window)
-                        .or_else(|| self.unread.borrow().contains(&window.window_id).then_some("unread"));
-                    let row = sidebar_tab_row(&session.window_title(window), is_active, status);
+                    let status = self.tab_status(session, window);
+                    let icon = window
+                        .focused_block_id
+                        .as_ref()
+                        .and_then(|block_id| session.blocks.get(block_id))
+                        .map_or("utilities-terminal-symbolic", |meta| program_icon(&meta.process));
+                    let title = self.window_title(session, window);
+                    let row = sidebar_tab_row(&title, icon, is_active, status.as_ref());
                     self.on_row_click(&row, {
                         let host = host.clone();
                         let session_id = session.id.clone();
@@ -1048,25 +1592,98 @@ impl App {
                             app.focus_tab(&window_id);
                         }
                     });
-                    self.sidebar.append(&row);
-                    items.push(SidebarItem::Tab {
-                        host: host.clone(),
-                        session_id: session.id.clone(),
-                        window_id: window.window_id.clone(),
+                    crate::menus::on_right_click(&row, {
+                        let (weak, host, session_id, window_id, row) = (
+                            Rc::downgrade(self),
+                            host.clone(),
+                            session.id.clone(),
+                            window.window_id.clone(),
+                            row.clone(),
+                        );
+                        move |x, y| {
+                            if let Some(app) = weak.upgrade() {
+                                app.show_menu(&row, x, y, app.tab_menu(&host, &session_id, &window_id));
+                            }
+                        }
                     });
+                    self.append_sidebar_row(
+                        &mut items,
+                        &row,
+                        &title,
+                        SidebarItem::Tab {
+                            host: host.clone(),
+                            session_id: session.id.clone(),
+                            window_id: window.window_id.clone(),
+                        },
+                    );
                 }
             }
-            if host.state() == ConnectionState::Connected {
+            // A host with no sessions has a row that makes the first.
+            if connected && sessions.is_empty() {
                 let row = sidebar_action_row("list-add-symbolic", "New Session");
                 self.on_row_click(&row, {
                     let host = host.clone();
                     move |app| app.new_session(&host, None)
                 });
-                self.sidebar.append(&row);
-                items.push(SidebarItem::Other);
+                self.append_sidebar_row(&mut items, &row, "New Session", SidebarItem::Other);
             }
         }
         self.sidebar_items.replace(items);
+    }
+
+    /// Drops the sidebar session at `from` where the pointer let go, among
+    /// the sessions of its host.
+    fn drop_sidebar_session(self: &Rc<Self>, from: usize, y: f64) {
+        let items = self.sidebar_items.borrow().clone();
+        let Some(SidebarItem::Session { host, session_id }) = items.get(from) else {
+            return;
+        };
+        let Some(row) = self.sidebar.row_at_y(y as i32) else {
+            return;
+        };
+        let Some(to) = usize::try_from(row.index()).ok() else {
+            return;
+        };
+        // The session the pointer is over: its heading or one of its tabs.
+        let over = match items.get(to) {
+            Some(
+                SidebarItem::Session {
+                    host: other,
+                    session_id: over,
+                }
+                | SidebarItem::Tab {
+                    host: other,
+                    session_id: over,
+                    ..
+                },
+            ) if Rc::ptr_eq(other, host) => over.clone(),
+            _ => return,
+        };
+        if over == *session_id {
+            return;
+        }
+        let order: Vec<String> = host.sessions().iter().map(|session| session.id.clone()).collect();
+        let (Some(from_place), Some(over_place)) = (
+            order.iter().position(|id| id == session_id),
+            order.iter().position(|id| *id == over),
+        ) else {
+            return;
+        };
+        // Dragged down, it goes after the session it is dropped on, and
+        // dragged up, before it.
+        let before = if from_place < over_place {
+            order.get(over_place + 1).cloned()
+        } else {
+            Some(over)
+        };
+        let Some(client) = host.client() else {
+            return;
+        };
+        let mut payload = json!({"session_id": session_id});
+        if let Some(before) = before {
+            payload["before_session_id"] = Value::String(before);
+        }
+        self.send(&client, "session.move", payload);
     }
 
     /// Drops the sidebar tab at `from` where the pointer let go: among its
@@ -1189,11 +1806,16 @@ impl App {
         self.title.set_text(
             &session
                 .active_window()
-                .map(|window| session.window_title(window))
+                .map(|window| self.window_title(&session, window))
                 .unwrap_or_default(),
         );
 
         self.tabs.set_visible(!session.view.windows.is_empty());
+        self.tabs.set_halign(if self.settings.borrow().tabs_fill {
+            gtk::Align::Fill
+        } else {
+            gtk::Align::Start
+        });
         let windows = &session.view.windows;
         self.tab_ids
             .replace(windows.iter().map(|window| window.window_id.clone()).collect());
@@ -1203,20 +1825,27 @@ impl App {
                 // A tab that is shown has been seen.
                 self.unread.borrow_mut().remove(&window.window_id);
             }
-            let status = tab_status(&session, window)
-                .or_else(|| self.unread.borrow().contains(&window.window_id).then_some("unread"));
-            let process = window
-                .focused_block_id
-                .as_ref()
+            let status = self.tab_status(&session, window);
+            // An icon for each pane, the focused one's first.
+            let count = self.settings.borrow().tab_icon_count as usize;
+            let focused = window.focused_block_id.as_deref();
+            let mut icons: Vec<&'static str> = window
+                .blocks()
+                .filter(|block| Some(block.block_id.as_str()) != focused)
+                .filter_map(|block| session.blocks.get(&block.block_id))
+                .map(|meta| program_icon(&meta.process))
+                .collect();
+            let front = focused
                 .and_then(|block_id| session.blocks.get(block_id))
-                .map(|meta| meta.process.clone())
-                .unwrap_or_default();
+                .map_or("utilities-terminal-symbolic", |meta| program_icon(&meta.process));
+            icons.insert(0, front);
+            icons.truncate(count);
             let tab = self.tab_button(&TabInfo {
-                title: session.window_title(window),
+                title: self.window_title(&session, window),
                 active: is_active,
                 status,
                 muted: self.muted.borrow().contains(&window.window_id),
-                icon: program_icon(&process),
+                icons,
                 window_id: window.window_id.clone(),
                 preview_block: window.focused_block_id.clone(),
             });
@@ -1225,12 +1854,28 @@ impl App {
     }
 
     fn tab_button(self: &Rc<Self>, info: &TabInfo) -> gtk::Widget {
-        let (title, active, status, window_id) =
-            (info.title.as_str(), info.active, info.status, info.window_id.as_str());
+        let (title, active, window_id) = (info.title.as_str(), info.active, info.window_id.as_str());
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let icon = gtk::Image::from_icon_name(info.icon);
-        icon.add_css_class("tab-icon");
-        content.append(&icon);
+        let color = self.settings.borrow().tab_icon_color.clone();
+        let icons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        icons.add_css_class("tab-icons");
+        for (index, name) in info.icons.iter().enumerate() {
+            let icon = gtk::Image::from_icon_name(name);
+            icon.add_css_class("tab-icon");
+            let colored = match color.as_str() {
+                "always" => true,
+                "active_tabs" => active,
+                "active_panes" => active && index == 0,
+                _ => false,
+            };
+            if colored {
+                icon.add_css_class("colored");
+                icon.add_css_class(program_color(name));
+            }
+            icons.append(&icon);
+        }
+        icons.set_visible(!info.icons.is_empty());
+        content.append(&icons);
         let label = gtk::Label::new(Some(title));
         label.set_ellipsize(pango::EllipsizeMode::End);
         label.set_width_chars(5);
@@ -1243,22 +1888,8 @@ impl App {
             muted.set_tooltip_text(Some("Muted"));
             content.append(&muted);
         }
-        match status {
-            // A program at work shows a spinner, as on the Mac.
-            Some("working") if !active => {
-                let spinner = adw::Spinner::new();
-                spinner.add_css_class("tab-spinner");
-                spinner.set_valign(gtk::Align::Center);
-                content.append(&spinner);
-            }
-            Some(status) => {
-                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                dot.add_css_class("status-dot");
-                dot.add_css_class(status);
-                dot.set_valign(gtk::Align::Center);
-                content.append(&dot);
-            }
-            None => {}
+        if let Some(status) = &info.status {
+            content.append(&status_indicator(status, active));
         }
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
@@ -1273,13 +1904,25 @@ impl App {
         let button = gtk::Button::new();
         button.add_css_class("flat");
         button.add_css_class("tab");
+        if self.settings.borrow().tabs_fill {
+            // The tabs share the toolbar's width, so the titles take what
+            // room there is.
+            button.set_hexpand(true);
+            label.set_hexpand(true);
+            label.set_max_width_chars(-1);
+        }
         if active {
             button.add_css_class("active");
         }
         button.set_child(Some(&content));
         button.set_focus_on_click(false);
         button.set_can_focus(false);
-        self.add_tab_preview(&button, title, info.preview_block.clone());
+        let message = info
+            .status
+            .as_ref()
+            .map(|status| status.message.clone())
+            .unwrap_or_default();
+        self.add_tab_preview(&button, title, &message, info.preview_block.clone());
 
         let weak = Rc::downgrade(self);
         button.connect_clicked({
@@ -1301,6 +1944,16 @@ impl App {
                 }
             }
         });
+        if let Some((host, session_id)) = self.selected() {
+            crate::menus::on_right_click(&button, {
+                let (weak, window_id, button) = (weak.clone(), window_id.to_owned(), button.clone());
+                move |x, y| {
+                    if let Some(app) = weak.upgrade() {
+                        app.show_menu(&button, x, y, app.tab_menu(&host, &session_id, &window_id));
+                    }
+                }
+            });
+        }
         let middle = gtk::GestureClick::new();
         middle.set_button(gdk::BUTTON_MIDDLE);
         middle.connect_released({
@@ -1317,10 +1970,11 @@ impl App {
 
     /// Shows the tab's title and the end of its focused pane's text when
     /// the pointer rests on it.
-    fn add_tab_preview(self: &Rc<Self>, button: &gtk::Button, title: &str, block_id: Option<String>) {
+    fn add_tab_preview(self: &Rc<Self>, button: &gtk::Button, title: &str, message: &str, block_id: Option<String>) {
         button.set_has_tooltip(true);
         let weak = Rc::downgrade(self);
         let title = title.to_owned();
+        let message = message.to_owned();
         button.connect_query_tooltip(move |_, _, _, _, tooltip| {
             let Some(app) = weak.upgrade() else {
                 return false;
@@ -1342,6 +1996,14 @@ impl App {
             heading.add_css_class("heading");
             heading.set_xalign(0.0);
             content.append(&heading);
+            // What the tab's program says it is doing or waiting for.
+            if !message.is_empty() {
+                let says = gtk::Label::new(Some(&message));
+                says.set_xalign(0.0);
+                says.set_wrap(true);
+                says.set_max_width_chars(60);
+                content.append(&says);
+            }
             if let Some(preview) = preview {
                 let text = gtk::Label::new(Some(&preview));
                 text.add_css_class("tab-preview");
@@ -1501,7 +2163,17 @@ impl App {
             .borrow_mut()
             .retain(|block_id, _| alive.contains(&block_id.as_str()));
 
+        // A tab whose panes changed in number gets even panes again, when
+        // the settings ask for that.
+        let count = placed.len();
+        let previous = self.pane_counts.borrow_mut().insert(window.window_id.clone(), count);
+        let rebalance = self.settings.borrow().autobalance
+            && zoomed.is_none()
+            && self.window.is_active()
+            && previous.is_some_and(|previous| previous != count && count > 1);
+
         let focused = window.focused_block_id.clone();
+        let prefer_generated = self.settings.borrow().prefer_generated_titles;
         let mut widgets = Vec::with_capacity(placed.len());
         for (block_id, rect) in &placed {
             let pane = self.pane(&host, &session_id, block_id);
@@ -1511,10 +2183,13 @@ impl App {
                 .filter(|process| !process.is_empty());
             let title = meta.map(|meta| meta.title.as_str()).filter(|title| !title.is_empty());
             pane.set_icon(program_icon(process.unwrap_or_default()));
-            pane.set_title(
-                process.or(title).unwrap_or("shell"),
-                &meta.map(|meta| display_path(&meta.pwd)).unwrap_or_default(),
-            );
+            let path = meta.map(|meta| display_path(&meta.pwd)).unwrap_or_default();
+            match title.filter(|_| !prefer_generated) {
+                // The title a program set stands for the program and where
+                // it runs.
+                Some(title) => pane.set_title(title, ""),
+                None => pane.set_title(process.or(title).unwrap_or("shell"), &path),
+            }
             pane.set_focused(focused.as_deref() == Some(block_id.as_str()));
             pane.set_floating(floating.contains(block_id));
             widgets.push((pane.root.clone().upcast::<gtk::Widget>(), *rect));
@@ -1522,6 +2197,9 @@ impl App {
         self.layout.set_panes(widgets);
         self.stack.set_visible_child_name("panes");
         drop(session);
+        if rebalance {
+            self.run("pane.balance", &Value::Null);
+        }
 
         // Follow the server's focus with the keyboard focus, but only when
         // it moves, so that a refresh doesn't take the focus from a dialog.
@@ -1590,11 +2268,39 @@ impl App {
         pane.terminal.set_handlers(Handlers {
             input: Box::new(input),
             resize: Box::new(resize),
-            open_link: Box::new(move |link| {
-                if let Some(app) = weak.upgrade() {
-                    app.open_url(&link);
+            open_link: Box::new({
+                let weak = weak.clone();
+                move |link| {
+                    if let Some(app) = weak.upgrade() {
+                        app.open_link(&link);
+                    }
                 }
             }),
+            context_menu: Box::new({
+                let (weak, block_id, terminal) = (weak.clone(), block_id.to_owned(), pane.terminal.clone());
+                move |x, y, link| {
+                    if let Some(app) = weak.upgrade() {
+                        app.show_menu(&terminal, x, y, app.terminal_menu(&block_id, link));
+                    }
+                }
+            }),
+            drop_files: Box::new({
+                let (weak, host, session_id, block_id) =
+                    (weak.clone(), host.clone(), session_id.to_owned(), block_id.to_owned());
+                move |paths| {
+                    if let Some(app) = weak.upgrade() {
+                        app.insert_files(&host, &session_id, &block_id, paths);
+                    }
+                }
+            }),
+        });
+        crate::menus::on_right_click(pane.header(), {
+            let (weak, block_id, header) = (weak.clone(), block_id.to_owned(), pane.header().clone());
+            move |x, y| {
+                if let Some(app) = weak.upgrade() {
+                    app.show_menu(&header, x, y, app.pane_menu(&block_id));
+                }
+            }
         });
         pane.start_stream(host);
         self.panes.borrow_mut().insert(block_id.to_owned(), pane.clone());
@@ -1704,7 +2410,7 @@ impl App {
     }
 
     /// The active key mode, if one was entered.
-    fn active_mode(&self) -> Option<String> {
+    pub(crate) fn active_mode(&self) -> Option<String> {
         self.modes.borrow().last().map(|(name, _)| name.clone())
     }
 
@@ -1732,6 +2438,9 @@ impl App {
             }
             return glib::Propagation::Stop;
         }
+        // Hints are for one key. The next key takes them away, or brings
+        // the hints for what it leads to.
+        self.hide_key_hints();
         // So does the palette, except for the key that toggles it.
         if self.palette.is_open() {
             return match self.keymap().lookup(None, std::slice::from_ref(&spelling)) {
@@ -1760,7 +2469,18 @@ impl App {
             Lookup::Unbound => glib::Propagation::Proceed,
             Lookup::Ignored => glib::Propagation::Stop,
             Lookup::Pending => {
+                if self.settings.borrow().key_hints {
+                    self.show_key_hints(mode.as_deref(), &pressed);
+                }
                 self.pending_keys.replace(pressed);
+                glib::Propagation::Stop
+            }
+            Lookup::Run(binding) if binding.action == "client.key_hints.show" => {
+                // The key asks what can follow the keys before it, and the
+                // sequence goes on from there.
+                let prefix = pressed[..pressed.len() - 1].to_vec();
+                self.show_key_hints(mode.as_deref(), &prefix);
+                self.pending_keys.replace(prefix);
                 glib::Propagation::Stop
             }
             Lookup::Run(binding) => {
@@ -1786,6 +2506,74 @@ impl App {
                 }
                 glib::Propagation::Stop
             }
+        }
+    }
+
+    /// Lists the keys that can follow the keys pressed so far, in a card
+    /// over the bottom of the window, until the next key.
+    pub(crate) fn show_key_hints(&self, mode: Option<&str>, pressed: &[Spelling]) {
+        const ROWS: usize = 8;
+        const MOST: usize = ROWS * 3;
+        let hints = self.keymap().hints(mode, pressed);
+        self.hide_key_hints();
+        if hints.is_empty() {
+            return;
+        }
+        let prefix: Vec<String> = pressed
+            .iter()
+            .filter_map(Spelling::preferred)
+            .map(keys::display_key)
+            .collect();
+        let heading = match (prefix.is_empty(), mode) {
+            (false, _) => format!("{} …", prefix.join(" ")),
+            (true, Some(mode)) => format!("Mode: {mode}"),
+            (true, None) => "Key Sequences".to_owned(),
+        };
+        let title = gtk::Label::new(Some(&heading));
+        title.add_css_class("key-hints-title");
+        title.set_xalign(0.0);
+        self.key_hints.append(&title);
+
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(10);
+        grid.set_row_spacing(3);
+        for (index, hint) in hints.iter().take(MOST).enumerate() {
+            let (column, row) = ((index / ROWS) as i32 * 2, (index % ROWS) as i32);
+            let key = gtk::Label::new(Some(&hint.keys));
+            key.add_css_class("key-hints-key");
+            key.set_xalign(1.0);
+            let what = gtk::Label::new(Some(&hint.title));
+            what.set_xalign(0.0);
+            what.set_margin_end(14);
+            what.set_ellipsize(pango::EllipsizeMode::End);
+            what.set_max_width_chars(32);
+            grid.attach(&key, column, row, 1, 1);
+            grid.attach(&what, column + 1, row, 1, 1);
+        }
+        self.key_hints.append(&grid);
+        if hints.len() > MOST {
+            let more = gtk::Label::new(Some(&format!("and {} more", hints.len() - MOST)));
+            more.add_css_class("dim-label");
+            more.set_xalign(0.0);
+            self.key_hints.append(&more);
+        }
+        self.shown_hints.replace(
+            hints
+                .iter()
+                .map(|hint| format!("{} {}", hint.keys, hint.title))
+                .collect(),
+        );
+        self.key_hints.set_visible(true);
+    }
+
+    fn hide_key_hints(&self) {
+        if !self.key_hints.is_visible() {
+            return;
+        }
+        self.key_hints.set_visible(false);
+        self.shown_hints.borrow_mut().clear();
+        while let Some(child) = self.key_hints.first_child() {
+            self.key_hints.remove(&child);
         }
     }
 
@@ -1906,6 +2694,39 @@ impl App {
                     self.toast(&error.message);
                 }
             }
+            PaneAction::Hover => {
+                let follows = self.settings.borrow().focus_follows_mouse;
+                let focused = self.focused_block.borrow().as_deref() == Some(block_id);
+                // A list or a dialog over the panes keeps the focus.
+                let covered = self.palette.is_open() || self.window.visible_dialog().is_some();
+                if follows
+                    && !focused
+                    && !covered
+                    && let Some((client, session_id)) = self.target()
+                {
+                    drop(client.request(
+                        "session.focus_block",
+                        json!({"session_id": session_id, "block_id": block_id}),
+                    ));
+                }
+            }
+            PaneAction::Pinch(spread) => {
+                if !self.settings.borrow().use_gestures {
+                    return;
+                }
+                let zoomed = self.selected().is_some_and(|(host, session_id)| {
+                    host.session(&session_id).is_some_and(|session| {
+                        session.active_window().is_some_and(|window| {
+                            window.zoomed_block_id.is_some() || window.tiled_zoomed_block_id.is_some()
+                        })
+                    })
+                });
+                // Spreading zooms a pane that isn't, and pinching restores
+                // one that is.
+                if spread != zoomed {
+                    self.pane_action(block_id, PaneAction::Zoom);
+                }
+            }
         }
     }
 
@@ -2016,11 +2837,15 @@ impl App {
                             .windows
                             .iter()
                             .map(|window| {
+                                let status = self.tab_status(session, window);
                                 json!({
                                     "window_id": window.window_id,
-                                    "title": session.window_title(window),
+                                    "title": self.window_title(session, window),
                                     "active": session.view.active_window_id.as_deref() == Some(window.window_id.as_str()),
-                                    "status": tab_status(session, window),
+                                    "status": status.as_ref().map(|status| status.state),
+                                    "status_kind": status.as_ref().map(|status| status.kind.clone()),
+                                    "progress": status.as_ref().and_then(|status| status.progress),
+                                    "message": status.as_ref().map(|status| status.message.clone()),
                                 })
                             })
                             .collect();
@@ -2030,6 +2855,7 @@ impl App {
                 json!({
                     "label": host.label,
                     "local": host.is_local(),
+                    "keymap_problems": host.keymap_problems(),
                     "state": match host.state() {
                         ConnectionState::Connected => "connected",
                         ConnectionState::Connecting => "connecting",
@@ -2076,13 +2902,23 @@ impl App {
                     "preedit": pane.terminal.preedit(),
                     "im_cursor": pane.terminal.im_cursor(),
                     "header_icon": pane.icon_name(),
+                    "header": pane.header_visible(),
+                    "exited": pane.exited_text(),
+                    "padding": [pane.terminal.options().padding_x, pane.terminal.options().padding_y],
                     "selection": pane.terminal.selection_text(),
                     "text": pane.terminal.text(),
                 })
             })
             .collect();
         let settings = self.settings.borrow();
+        // Each setting that has an action, as its row in Settings reads.
+        let setting_values: serde_json::Map<String, Value> = crate::settings::DEFS
+            .iter()
+            .filter(|def| !def.name.is_empty())
+            .map(|def| (def.name.to_owned(), Value::String(def.describe(&settings))))
+            .collect();
         json!({
+            "settings": setting_values,
             "hosts": hosts,
             "selection": selection.as_ref().map(|selection| json!({
                 "host": selection.host.label,
@@ -2092,6 +2928,18 @@ impl App {
             "palette_open": self.palette.is_open(),
             "dialog_open": self.window.visible_dialog().is_some(),
             "sidebar": self.split.shows_sidebar(),
+            "sidebar_side": if self.split.sidebar_position() == gtk::PackType::End { "right" } else { "left" },
+            "toolbar": {
+                "below": *self.applied_layout.borrow() == "below",
+                "shown": self.content_view.reveals_top_bars(),
+                "bounds": self.header.compute_bounds(&self.window).map(|bounds| {
+                    [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+                }),
+            },
+            // Where the window's content starts on its surface, which is
+            // larger by the shadow around the window.
+            "surface_offset": [self.window.surface_transform().0, self.window.surface_transform().1],
+            "pane_gap": self.layout.gap(),
             "theme": self.theme().name,
             "dark": self.is_dark(),
             "font": self.font.borrow().to_string(),
@@ -2108,6 +2956,15 @@ impl App {
             "visible_windows": all().iter().filter(|app| app.window.is_visible()).count(),
             "quick_terminal": self.quick_terminal.get(),
             "palette_rows": self.palette.row_titles(),
+            "palette_query": self.palette.query(),
+            "palette_checked": self.palette.checked_titles(),
+            "key_hints": *self.shown_hints.borrow(),
+            "opened_links": *self.opened_links.borrow(),
+            "sounds": crate::sound::played(),
+            "palette_footer": self.palette.footer_text(),
+            "menu": self.open_menu.borrow().as_ref().map(crate::menus::OpenMenu::labels).unwrap_or_default(),
+            "sidebar_activity": self.sidebar_activity.get(),
+            "sidebar_rows": self.sidebar_rows(),
             "muted": self.muted.borrow().iter().cloned().collect::<Vec<_>>(),
             "unread": self.unread.borrow().iter().cloned().collect::<Vec<_>>(),
             "last_toast": *self.last_toast.borrow(),
@@ -2214,13 +3071,23 @@ enum SidebarItem {
     },
 }
 
+/// Which hosts the sidebar leaves out.
+#[derive(Clone, Debug, Default)]
+struct HostFilter {
+    /// Whether only connected hosts show.
+    online_only: bool,
+    /// The hosts that don't show, by their labels.
+    hidden: std::collections::HashSet<String>,
+}
+
 /// What a tab in the toolbar shows.
 struct TabInfo {
     title: String,
     active: bool,
-    status: Option<&'static str>,
+    status: Option<TabStatus>,
     muted: bool,
-    icon: &'static str,
+    /// An icon for each pane the tab shows one for.
+    icons: Vec<&'static str>,
     window_id: String,
     /// The block whose text the tab's preview shows.
     preview_block: Option<String>,
@@ -2233,42 +3100,157 @@ const TAB_PREVIEW_COLUMNS: usize = 80;
 /// The icon for a tab or pane, from the program in front.
 pub(crate) fn program_icon(process: &str) -> &'static str {
     let name = process.rsplit('/').next().unwrap_or(process).trim_start_matches('-');
+    // A versioned name such as python3.13 counts as its program.
+    let name = name.trim_end_matches(|character: char| character.is_ascii_digit() || character == '.');
     match name {
-        "vim" | "nvim" | "vi" | "nano" | "emacs" | "hx" | "helix" | "micro" | "kak" => "document-edit-symbolic",
-        "ssh" | "mosh" | "mosh-client" | "et" => "network-server-symbolic",
-        "top" | "htop" | "btop" | "atop" | "glances" => "utilities-system-monitor-symbolic",
-        "less" | "more" | "man" | "bat" | "most" => "x-office-document-symbolic",
-        "git" | "lazygit" | "tig" | "gitui" => "rex-git-symbolic",
-        "claude" | "codex" | "aider" | "opencode" | "gemini" | "copilot" | "cursor-agent" | "goose" => {
-            "rex-agent-symbolic"
+        "vim" | "nvim" | "vi" | "nano" | "emacs" | "emacsclient" | "hx" | "helix" | "micro" | "kak" | "ed" | "joe"
+        | "ne" | "code" | "zed" => "document-edit-symbolic",
+        "ssh" | "mosh" | "mosh-client" | "et" | "telnet" | "sftp" | "scp" | "rsync" | "rex" | "tailscale" | "nc"
+        | "ncat" | "socat" => "network-server-symbolic",
+        "curl" | "wget" | "http" | "https" | "xh" | "ping" | "dig" | "nslookup" | "traceroute" | "mtr" | "nmap"
+        | "w3m" | "lynx" | "caddy" | "nginx" => "rex-globe-symbolic",
+        "top" | "htop" | "btop" | "btm" | "atop" | "glances" | "iotop" | "nvtop" | "watch" | "vmstat" | "iostat"
+        | "dmesg" | "journalctl" | "strace" | "perf" => "utilities-system-monitor-symbolic",
+        "less" | "more" | "man" | "bat" | "most" | "cat" | "tail" | "head" | "glow" | "mdcat" | "info" => {
+            "x-office-document-symbolic"
         }
-        "docker" | "podman" | "kubectl" | "k9s" => "package-x-generic-symbolic",
-        "python" | "python3" | "node" | "ruby" | "irb" | "ghci" | "lua" | "deno" | "bun" | "psql" | "sqlite3"
-        | "mysql" | "redis-cli" => "rex-repl-symbolic",
-        "make" | "cargo" | "npm" | "pnpm" | "yarn" | "go" | "gradle" | "mvn" | "ninja" | "cmake" => {
-            "rex-build-symbolic"
+        "git" | "lazygit" | "tig" | "gitui" | "gh" | "glab" | "jj" | "hg" | "svn" | "delta" => "rex-git-symbolic",
+        "claude" | "codex" | "aider" | "opencode" | "gemini" | "copilot" | "cursor-agent" | "goose" | "amp" | "pi"
+        | "crush" | "qwen" | "ollama" | "llm" => "rex-agent-symbolic",
+        "docker" | "podman" | "kubectl" | "k9s" | "helm" | "nerdctl" | "docker-compose" | "toolbox" | "distrobox"
+        | "flatpak" | "dnf" | "apt" | "apt-get" | "pacman" | "apk" | "brew" | "nix" | "rpm" | "dpkg" | "zypper"
+        | "snap" | "pip" | "pipx" | "uv" | "gem" => "package-x-generic-symbolic",
+        "python" | "ipython" | "node" | "ruby" | "irb" | "pry" | "ghci" | "lua" | "luajit" | "deno" | "bun" | "php"
+        | "perl" | "R" | "julia" | "iex" | "erl" | "clj" | "scala" | "jshell" | "racket" | "guile" | "sbcl"
+        | "ocaml" | "utop" | "swift" | "bc" | "gdb" | "lldb" | "pdb" => "rex-repl-symbolic",
+        "psql" | "sqlite" | "mysql" | "mariadb" | "redis-cli" | "mongosh" | "duckdb" | "clickhouse" | "pgcli"
+        | "litecli" | "usql" => "rex-database-symbolic",
+        "make" | "cargo" | "rustc" | "npm" | "npx" | "pnpm" | "yarn" | "go" | "gradle" | "mvn" | "ninja" | "cmake"
+        | "meson" | "bazel" | "buck" | "just" | "gcc" | "cc" | "clang" | "zig" | "tsc" | "vite" | "webpack"
+        | "esbuild" | "turbo" | "nx" | "dotnet" | "javac" | "ant" | "sbt" | "mix" | "rake" | "pytest" | "jest"
+        | "vitest" | "terraform" | "tofu" | "ansible" | "ansible-playbook" | "pulumi" => "rex-build-symbolic",
+        "ls" | "eza" | "lsd" | "tree" | "fd" | "find" | "ranger" | "nnn" | "lf" | "yazi" | "mc" | "broot" | "du"
+        | "ncdu" | "df" => "folder-symbolic",
+        "rg" | "grep" | "ag" | "ack" | "fzf" | "sk" | "jq" | "yq" | "awk" | "sed" => "system-search-symbolic",
+        "tmux" | "screen" | "zellij" | "byobu" => "rex-session-symbolic",
+        "sleep" | "at" | "cron" | "crontab" | "timeout" | "caffeinate" => "document-open-recent-symbolic",
+        "sudo" | "su" | "doas" | "pass" | "gpg" | "age" | "ssh-add" | "ssh-keygen" | "op" | "bw" => {
+            "dialog-password-symbolic"
         }
         _ => "utilities-terminal-symbolic",
     }
 }
 
-/// The class of the status dot for a tab, from what its terminals report.
-pub(crate) fn tab_status(session: &Session, window: &WindowView) -> Option<&'static str> {
-    let status = window
-        .blocks()
-        .filter_map(|block| session.blocks.get(&block.block_id))
-        .filter_map(|meta| meta.status())
-        .max_by_key(|status| status.urgency())?;
-    match status.state.as_str() {
-        "blocked" => Some("blocked"),
-        "error" => Some("error"),
-        "working" => Some("working"),
-        "done" => Some("done"),
-        _ => None,
+/// A class for the color of a program's icon.
+fn program_color(icon: &str) -> &'static str {
+    match icon {
+        "rex-agent-symbolic" => "tint-magenta",
+        "rex-git-symbolic" | "rex-build-symbolic" => "tint-yellow",
+        "rex-repl-symbolic" | "document-edit-symbolic" => "tint-blue",
+        "network-server-symbolic" | "package-x-generic-symbolic" => "tint-cyan",
+        "utilities-system-monitor-symbolic" | "dialog-password-symbolic" => "tint-red",
+        "rex-globe-symbolic" | "rex-database-symbolic" => "tint-cyan",
+        "folder-symbolic" | "system-search-symbolic" | "x-office-document-symbolic" => "tint-blue",
+        "rex-session-symbolic" | "document-open-recent-symbolic" => "tint-yellow",
+        _ => "tint-green",
     }
 }
 
-fn sidebar_host_row(label: &str, state: &str) -> gtk::ListBoxRow {
+/// What a tab shows about its programs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TabStatus {
+    /// `working`, `blocked`, `error`, `done`, or `unread`.
+    pub state: &'static str,
+    /// What a blocked program waits for, if it said.
+    pub kind: String,
+    /// How far along the work is, from 0 to 100.
+    pub progress: Option<u8>,
+    /// What the program says about it, in one line.
+    pub message: String,
+}
+
+/// The mark a tab shows for its status: a spinner or a pie for work, a
+/// symbol for a program that waits, failed, or finished, and a dot for a
+/// tab to look at later.
+fn status_indicator(status: &TabStatus, active: bool) -> gtk::Widget {
+    let widget: gtk::Widget = match (status.state, status.progress) {
+        ("working", Some(progress)) => progress_pie(progress).upcast(),
+        // A program at work shows a spinner, as on the Mac.
+        ("working", None) if !active => {
+            let spinner = adw::Spinner::new();
+            spinner.add_css_class("tab-spinner");
+            spinner.upcast()
+        }
+        ("blocked" | "error" | "done", _) => {
+            let icon = match (status.state, status.kind.as_str()) {
+                ("blocked", "question") => "dialog-question-symbolic",
+                ("blocked", "auth") => "dialog-password-symbolic",
+                ("blocked", _) => "dialog-warning-symbolic",
+                ("error", _) => "dialog-error-symbolic",
+                _ => "object-select-symbolic",
+            };
+            let image = gtk::Image::from_icon_name(icon);
+            image.add_css_class("status-icon");
+            image.add_css_class(status.state);
+            image.upcast()
+        }
+        _ => {
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.add_css_class("status-dot");
+            dot.add_css_class(status.state);
+            dot.upcast()
+        }
+    };
+    widget.set_valign(gtk::Align::Center);
+    if !status.message.is_empty() {
+        widget.set_tooltip_text(Some(&status.message));
+    }
+    widget
+}
+
+/// A small pie that fills as work goes on.
+fn progress_pie(progress: u8) -> gtk::DrawingArea {
+    let pie = gtk::DrawingArea::new();
+    pie.add_css_class("status-pie");
+    pie.set_content_width(12);
+    pie.set_content_height(12);
+    let part = f64::from(progress.min(100)) / 100.0;
+    pie.set_draw_func(move |area, context, width, height| {
+        let color = area.color();
+        let (center_x, center_y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let radius = center_x.min(center_y) - 1.0;
+        let start = -std::f64::consts::FRAC_PI_2;
+        context.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            f64::from(color.alpha()),
+        );
+        context.set_line_width(1.5);
+        context.arc(center_x, center_y, radius, 0.0, std::f64::consts::TAU);
+        let _ = context.stroke();
+        context.move_to(center_x, center_y);
+        context.arc(center_x, center_y, radius, start, start + part * std::f64::consts::TAU);
+        context.close_path();
+        let _ = context.fill();
+    });
+    pie
+}
+
+/// A small button at the end of a sidebar row.
+fn sidebar_row_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::from_icon_name(icon);
+    button.add_css_class("flat");
+    button.add_css_class("sidebar-row-button");
+    button.set_tooltip_text(Some(tooltip));
+    button.set_valign(gtk::Align::Center);
+    button.set_focus_on_click(false);
+    button.set_can_focus(false);
+    button
+}
+
+/// A host's row, and its button that makes a session there.
+fn sidebar_host_row(label: &str, state: &str, connected: bool) -> (gtk::ListBoxRow, gtk::Button) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.add_css_class("sidebar-host");
     content.append(&gtk::Image::from_icon_name("computer-symbolic"));
@@ -2282,13 +3264,32 @@ fn sidebar_host_row(label: &str, state: &str) -> gtk::ListBoxRow {
         state.add_css_class("dim-label");
         content.append(&state);
     }
+    let new_session = sidebar_row_button("list-add-symbolic", "New Session");
+    new_session.set_visible(connected);
+    content.append(&new_session);
     let row = gtk::ListBoxRow::new();
-    row.set_activatable(false);
     row.set_child(Some(&content));
+    (row, new_session)
+}
+
+/// A line of text in the sidebar that does nothing.
+fn sidebar_note(text: &str) -> gtk::ListBoxRow {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.add_css_class("sidebar-session");
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&label));
+    row.set_activatable(false);
     row
 }
 
 fn sidebar_session_row(label: &str, collapsed: bool) -> gtk::ListBoxRow {
+    sidebar_session_buttons(label, collapsed).0
+}
+
+/// A session's heading, and its button that opens a tab in it.
+fn sidebar_session_buttons(label: &str, collapsed: bool) -> (gtk::ListBoxRow, gtk::Button) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     content.add_css_class("sidebar-session");
     let name = gtk::Label::new(Some(label));
@@ -2301,18 +3302,20 @@ fn sidebar_session_row(label: &str, collapsed: bool) -> gtk::ListBoxRow {
         more.set_tooltip_text(Some("Collapsed"));
         content.append(&more);
     }
+    let new_tab = sidebar_row_button("list-add-symbolic", "New Tab");
+    content.append(&new_tab);
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&content));
-    row
+    (row, new_tab)
 }
 
-fn sidebar_tab_row(title: &str, active: bool, status: Option<&'static str>) -> gtk::ListBoxRow {
+fn sidebar_tab_row(title: &str, icon: &str, active: bool, status: Option<&TabStatus>) -> gtk::ListBoxRow {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     content.add_css_class("sidebar-tab");
     if active {
         content.add_css_class("active");
     }
-    let icon = gtk::Image::from_icon_name("utilities-terminal-symbolic");
+    let icon = gtk::Image::from_icon_name(icon);
     icon.add_css_class("tab-icon");
     content.append(&icon);
     let name = gtk::Label::new(Some(title));
@@ -2321,11 +3324,7 @@ fn sidebar_tab_row(title: &str, active: bool, status: Option<&'static str>) -> g
     name.set_ellipsize(pango::EllipsizeMode::End);
     content.append(&name);
     if let Some(status) = status {
-        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dot.add_css_class("status-dot");
-        dot.add_css_class(status);
-        dot.set_valign(gtk::Align::Center);
-        content.append(&dot);
+        content.append(&status_indicator(status, active));
     }
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&content));
@@ -2346,16 +3345,28 @@ fn sidebar_action_row(icon: &str, label: &str) -> gtk::ListBoxRow {
 }
 
 /// The desktop's monospace font, from GNOME's interface settings.
-fn system_monospace_font() -> pango::FontDescription {
-    let name = gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
-        .map(|_| gio::Settings::new("org.gnome.desktop.interface").string("monospace-font-name"))
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| DEFAULT_FONT.to_owned(), |name| name.to_string());
-    pango::FontDescription::from_string(&name)
-}
-
 /// The local server's address: `$REX_SERVER` if set, else the default socket.
 pub fn local_address() -> Option<Address> {
     Endpoint::local().map(Address::Direct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_an_icon_for_a_program() {
+        assert_eq!(program_icon("nvim"), "document-edit-symbolic");
+        assert_eq!(program_icon("/usr/bin/git"), "rex-git-symbolic");
+        // A login shell's name starts with a dash.
+        assert_eq!(program_icon("-bash"), "utilities-terminal-symbolic");
+        // A versioned name counts as its program.
+        assert_eq!(program_icon("python3.13"), "rex-repl-symbolic");
+        assert_eq!(program_icon("sqlite3"), "rex-database-symbolic");
+        assert_eq!(program_icon("k9s"), "package-x-generic-symbolic");
+        assert_eq!(program_icon(""), "utilities-terminal-symbolic");
+        // Every icon has a color.
+        assert_eq!(program_color("rex-agent-symbolic"), "tint-magenta");
+        assert_eq!(program_color("utilities-terminal-symbolic"), "tint-green");
+    }
 }

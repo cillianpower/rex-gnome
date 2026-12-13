@@ -147,6 +147,11 @@ impl App {
             "client.tab.move.forward" => self.move_tab(1),
             "client.tab.move_to_previous_session" => self.move_tab_to_session(-1),
             "client.tab.move_to_next_session" => self.move_tab_to_session(1),
+            "client.tab.move_to_new_window" => self.move_tab_to_new_window(text("window_id")),
+            "client.list.next" | "client.list.previous" => {
+                self.palette.step(if name == "client.list.next" { 1 } else { -1 });
+                Ok(Value::Null)
+            }
             "client.tab.mute" => self.mark_tab(text("window_id"), flag("muted"), true),
             "client.tab.unread" => self.mark_tab(text("window_id"), flag("unread"), false),
 
@@ -465,6 +470,76 @@ impl App {
             }
         });
         Ok(Value::Null)
+    }
+
+    /// Moves a tab, or the active one, to a session of its own, and shows
+    /// that session in a new window.
+    fn move_tab_to_new_window(self: &Rc<Self>, window_id: Option<&str>) -> ActionResult {
+        let (host, session_id, window) = self.active_window()?;
+        let window_id = window_id.map_or(window.window_id, str::to_owned);
+        let (client, _) = self.need_target()?;
+        let application = self
+            .window
+            .application()
+            .and_downcast::<adw::Application>()
+            .ok_or_else(|| ActionError::new("conflict", "The window has no application."))?;
+        let create = client.call::<rex_protocol::types::Created>("session.create", json!({}));
+        let weak = Rc::downgrade(self);
+        gtk::glib::spawn_future_local(async move {
+            let created = create.await.ok().and_then(|created| created.session_id);
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let Some(target) = created else {
+                app.toast("Couldn’t make a session for the tab.");
+                return;
+            };
+            let moved = client
+                .request(
+                    "session.transfer_window",
+                    json!({
+                        "session_id": session_id,
+                        "window_id": window_id,
+                        "to_session_id": target,
+                        "focus": true,
+                    }),
+                )
+                .await;
+            if let Err(error) = moved {
+                app.toast(&format!("Couldn’t move the tab: {error}"));
+                // Don't leave the empty session behind.
+                drop(client.request("session.destroy", json!({"session_id": target})));
+                return;
+            }
+            let other = crate::app::open_window(&application);
+            other.present();
+            other.select_on_address_when_ready(host.address.clone(), target);
+        });
+        Ok(Value::Null)
+    }
+
+    /// Selects a session once this window has the host at an address, and
+    /// the host knows the session.
+    pub(crate) fn select_on_address_when_ready(self: &Rc<Self>, address: crate::host::Address, session_id: String) {
+        let app = self.clone();
+        let mut attempts = 0;
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+            attempts += 1;
+            let host = app
+                .hosts
+                .borrow()
+                .iter()
+                .find(|host| host.address == address && host.session(&session_id).is_some())
+                .cloned();
+            match host {
+                Some(host) => {
+                    app.select(&host, &session_id);
+                    gtk::glib::ControlFlow::Break
+                }
+                None if attempts > 200 => gtk::glib::ControlFlow::Break,
+                None => gtk::glib::ControlFlow::Continue,
+            }
+        });
     }
 
     /// Mutes or marks a tab, setting the mark or turning it over.

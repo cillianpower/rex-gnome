@@ -55,6 +55,9 @@ impl App {
 
     /// A program asked for a notification, with OSC 9 or OSC 777.
     pub(crate) fn program_notified(&self, host: &Rc<Host>, title: &str, body: &str, session_id: &str, block_id: &str) {
+        if !self.settings.borrow().terminal_notifications {
+            return;
+        }
         let place = Self::window_of(host, session_id, block_id);
         let window_id = place.as_ref().map(|(window_id, _, _)| window_id.as_str());
         if window_id.is_some_and(|window_id| self.muted.borrow().contains(window_id)) {
@@ -109,12 +112,20 @@ impl App {
             }
         }
         self.last_status.replace(seen);
-        let notify_done = self.settings.borrow().notify_done;
+        let settings = self.settings.borrow().clone();
         for (host, session_id, block_id, state, program, detail) in changed {
+            let activity = settings.status_activity(&state);
+            if activity.sound && settings.sounds {
+                crate::sound::play(&state, settings.sound_volume);
+            }
+            if !activity.notifications {
+                continue;
+            }
             let title = match state.as_str() {
                 "blocked" => format!("{program} needs you"),
                 "error" => format!("{program} failed"),
-                "done" if notify_done => format!("{program} finished"),
+                "done" => format!("{program} finished"),
+                "working" => format!("{program} is working"),
                 _ => continue,
             };
             let place = Self::window_of(&host, &session_id, &block_id);

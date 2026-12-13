@@ -61,21 +61,25 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Works | Not yet |
 | --- | --- |
 | Sessions, tabs, and split panes, live from the server. Zoom, and floating panes that move, resize, and minimize. | |
-| The local server, and hosts over HTTPS and SSH. Prompts for SSH passphrases and host keys. | |
-| Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, and links | Images (Kitty graphics), ligatures |
+| The local server, and hosts over HTTPS, HTTP, and SSH. Prompts for SSH passphrases and host keys. | |
+| Hosts that the app keeps itself, for a machine with no Rex server. Accounts of a login server. | |
+| Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, links, and ligatures | Images (Kitty graphics), smooth scrolling |
 | Keyboard input, with dead keys, other layouts, and input methods such as Pinyin | |
-| Mouse selection, copy, paste, middle-click paste, and copy mode with Vim keys | Dropping files on a terminal |
+| Mouse selection, copy, paste, middle-click paste, and copy mode with Vim keys | |
+| Menus on a right click, and files that you drop on a terminal | Quick Look previews of files |
 | Mouse and wheel reports to programs that ask for them | |
 | Scrollback, search, jumps between prompts, and resizing panes by dragging their borders | |
-| Key bindings from the server's `init.lua`, and shortcuts that you record in the app | |
-| Command palette, Go to Anything, session picker, Activity, and a sidebar with a filter | |
-| Tabs that you drag in the toolbar or the sidebar, with previews, icons, mute, and unread marks | Picture previews of tabs |
-| More windows, and a quick terminal | |
-| Settings, 34 built-in themes, and themes in Ghostty and iTerm formats | Rex's own 41 themes, which are Superlogical's artwork |
+| Key bindings from the server's `init.lua`, with hints for key sequences, and shortcuts that you record in the app | |
+| Command palette, Go to Anything, session picker, Activity, and a sidebar with filters for tabs and hosts | |
+| Tabs above or below the panes, or in a sidebar on the left or right. A toolbar that hides. | |
+| Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks | Picture previews of tabs |
+| More windows, and a quick terminal | A key that shows the quick terminal from any app |
+| Settings in nine sections, and a `client.setting` action for each setting that Rex for Mac has one for | Some settings of Rex for Mac. [docs/mac-parity.md](docs/mac-parity.md) lists them. |
+| 34 built-in themes, and themes in Ghostty and iTerm formats | Rex's own 41 themes, which are Superlogical's artwork |
 | Actions that other clients run, such as `rex -C CLIENT do …` | |
-| Questions from scripts, with `rex.ui.input` and `rex.ui.pick` | Picking more than one item |
-| Program status on tabs (OSC 7501), and desktop notifications | |
-| Port forwarding and pairing, through the `rex` command and the server | |
+| Questions from scripts, with `rex.ui.input` and `rex.ui.pick` | |
+| Program status on tabs (OSC 7501), with progress, sounds, and desktop notifications | |
+| Port forwarding, pairing, and Tailscale, through the `rex` command and the server | |
 | Light and dark appearance that follows the desktop | |
 
 [docs/mac-parity.md](docs/mac-parity.md) compares each part with Rex for Mac.
@@ -91,13 +95,19 @@ rex hosts add studio https://studio.example.ts.net
 rex hosts add devbox ssh://you@devbox
 ```
 
-Add Remote Host… in the command palette does the same thing. The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
+Add Remote Host… in the command palette does the same thing. On a machine with no Rex server, the app keeps the hosts that you add in `~/.config/rex-gnome/hosts.json`.
+
+An address can be a host name with no scheme, such as `studio.example.ts.net`. The app then tries HTTPS on port 443, HTTPS on port 7297, and HTTP on port 7297, in that order. To connect to a login server as an account, put the account before the host, as in `https://root@build.example.ts.net`.
+
+The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
 
 ### Settings and themes
 
-Open the settings with Ctrl+comma, or with Settings… in the command palette. The app keeps them in `~/.config/rex-gnome/settings.ini`.
+Open the settings with Ctrl+comma, or with Settings… in the command palette. The sections are those of Rex for Mac: Server, General, Remote Hosts, Interface, Themes, Terminal, Shortcuts, Integrations, and Notifications. The app keeps the settings in `~/.config/rex-gnome/settings.ini`.
 
-A theme sets the terminal colors, and the window colors follow from them. The app also reads themes in [Ghostty's format](https://ghostty.org/docs/features/theme) from `~/.config/rex-gnome/themes` and `~/.config/ghostty/themes`. Settings > Terminal > Import Theme also reads iTerm `.itermcolors` files.
+Each setting that Rex for Mac has an action for has the same action here, such as `client.setting.interface.toolbar.layout`. The command palette lists the switches and the choices. Bind a key to one in `init.lua`, or run one with `rex -C CLIENT do`.
+
+A theme sets the terminal colors, and the window colors follow from them. The app also reads themes in [Ghostty's format](https://ghostty.org/docs/features/theme) from `~/.config/rex-gnome/themes` and `~/.config/ghostty/themes`. Settings > Themes > Import Theme also reads iTerm `.itermcolors` files.
 
 ## Keys
 
@@ -155,6 +165,8 @@ rex.unbind("ctrl+shift+e")
 
 Action names match Rex for Mac where both apps do the same thing, so one file works with both. `rex -C CLIENT actions` lists the actions of this app.
 
+After the first key of a sequence, the app shows the keys that can follow. Bind a key in the sequence to `client.key_hints.show` to see them on request. When the server finds a problem in your bindings, the app shows it, and Diagnostics lists every problem.
+
 ## Scripting
 
 Every action is also a GIO application action, so other programs can run it. GIO action names can't contain `_`. To run an action with `_` in its name, or with arguments, use `do`:
@@ -170,6 +182,7 @@ Other Rex clients can also run actions, after you turn on Let Other Clients Run 
 ```sh
 rex -C CLIENT do client.tab.new
 rex -C CLIENT do pane.split direction=down
+rex -C CLIENT do client.setting.interface.panes.density value=compact
 ```
 
 ## Build from source

@@ -53,6 +53,62 @@ window.rex-window .sidebar-pane {
   opacity: 0.75;
 }
 
+/* A tab with several panes shows their icons as a stack. */
+
+.tab-icons .tab-icon:not(:first-child) {
+  margin-left: -4px;
+  opacity: 0.45;
+  -gtk-icon-size: 11px;
+}
+
+.tab-icon.colored {
+  opacity: 1;
+}
+
+.tab-icon.tint-green {
+  color: @success@;
+}
+
+.tab-icon.tint-yellow {
+  color: @warning@;
+}
+
+.tab-icon.tint-red {
+  color: @danger@;
+}
+
+.tab-icon.tint-blue {
+  color: @accent@;
+}
+
+.tab-icon.tint-magenta {
+  color: @magenta@;
+}
+
+.tab-icon.tint-cyan {
+  color: @cyan@;
+}
+
+.status-icon {
+  -gtk-icon-size: 13px;
+}
+
+.status-icon.done {
+  color: @success@;
+}
+
+.status-icon.blocked {
+  color: @warning@;
+}
+
+.status-icon.error {
+  color: @danger@;
+}
+
+.status-pie {
+  color: @accent@;
+}
+
 .tab-close {
   min-width: 20px;
   min-height: 20px;
@@ -96,10 +152,50 @@ window.rex-window .sidebar-pane {
   background-color: @pane@;
   border: 1px solid @pane_border@;
   border-radius: 10px;
+  transition: border-color @border_transition@;
+}
+
+.pane:not(.focused) {
+  background-color: @inactive_surface@;
 }
 
 .pane.focused {
-  border-color: @pane_border_focused@;
+  border-color: @active_border@;
+  border-width: @active_border_width@;
+}
+
+/* A header that isn't always shown lies over the top of the terminal. */
+
+.pane-header.over {
+  background-color: @pane@;
+  border-bottom: 1px solid @pane_border@;
+}
+
+/* Compact panes: no space between them and no round corners, only lines. */
+
+rex-pane-layout.compact {
+  background-color: @pane_border_focused@;
+}
+
+rex-pane-layout.compact .pane:not(.floating) {
+  border-radius: 0;
+  border-width: 0;
+}
+
+/* A program that ended, in a pane that is kept open. */
+
+.pane-exited {
+  margin: 8px 10px;
+  padding: 2px 10px;
+  border-radius: 11px;
+  font-size: 0.85em;
+  background-color: @tab_selected@;
+  border: 1px solid @pane_border_focused@;
+  color: @text_secondary@;
+}
+
+.pane-exited.failed {
+  color: @danger@;
 }
 
 .pane.floating {
@@ -200,6 +296,7 @@ window.rex-window .sidebar-pane {
 .sidebar-list {
   background: none;
   padding: 0 8px 8px;
+  font-size: @sidebar_text_size@;
 }
 
 .sidebar-list row {
@@ -297,6 +394,12 @@ window.rex-window .sidebar-pane {
   color: inherit;
 }
 
+.palette-check,
+.palette-icon {
+  -gtk-icon-size: 14px;
+  opacity: 0.8;
+}
+
 .palette-shortcut {
   font-size: 0.9em;
   opacity: 0.65;
@@ -335,4 +438,63 @@ window.rex-window .sidebar-pane {
 .tab.dragging,
 .sidebar-list row.dragging {
   opacity: 0.6;
+}
+
+/* The keys that can follow the first keys of a sequence. */
+
+.key-hints {
+  padding: 10px 14px;
+  background-color: @raised@;
+  border: 1px solid @stroke@;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3);
+}
+
+.key-hints-title {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: @text_secondary@;
+}
+
+.key-hints-key {
+  font-family: monospace;
+  font-size: 0.9em;
+  color: @accent@;
+}
+
+/* Buttons at the end of the sidebar's host and session rows, and the bar
+   under the list. */
+
+.sidebar-row-button {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 6px;
+  -gtk-icon-size: 12px;
+  opacity: 0;
+}
+
+.sidebar-list row:hover .sidebar-row-button {
+  opacity: 0.7;
+}
+
+.sidebar-list row .sidebar-row-button:hover {
+  opacity: 1;
+}
+
+.sidebar-bar {
+  padding: 4px 8px 6px;
+}
+
+.sidebar-bar button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  -gtk-icon-size: 14px;
+}
+
+.sidebar-activity {
+  min-height: 40px;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }

@@ -9,32 +9,38 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 
 - Sessions, tabs, and split panes, live from the server
 - Zoom, and floating panes that move, resize, and minimize
-- The local server, and hosts over HTTPS and SSH
+- The local server, and hosts over HTTPS, HTTP, and SSH
+- Hosts that the app keeps itself, for a machine with no Rex server
+- Accounts of a login server
 - Prompts for SSH passphrases and host keys
-- Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, and links
+- Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, links, and ligatures
 - Keyboard input, with dead keys, other layouts, and input methods such as Pinyin
 - Mouse selection, copy, paste, middle-click paste, and copy mode with Vim keys
+- Menus on a right click, and files that you drop on a terminal
 - Mouse and wheel reports to programs that ask for them
 - Scrollback, search, jumps between prompts, and resizing panes by dragging their borders
-- Key bindings from the server's `init.lua`, and shortcuts that you record in the app
-- Command palette, Go to Anything, session picker, Activity, and a sidebar with a filter
-- Tabs that you drag in the toolbar or the sidebar, with previews, icons, mute, and unread marks
+- Key bindings from the server's `init.lua`, with hints for key sequences, and shortcuts that you record in the app
+- Command palette, Go to Anything, session picker, Activity, and a sidebar with filters for tabs and hosts
+- Tabs above or below the panes, or in a sidebar on the left or right, and a toolbar that hides
+- Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks
 - More windows, and a quick terminal
-- Settings, 34 built-in themes, and themes in Ghostty and iTerm formats
+- Settings in nine sections, and a `client.setting` action for each setting that Rex for Mac has one for
+- 34 built-in themes, and themes in Ghostty and iTerm formats
 - Actions that other clients run, such as `rex -C CLIENT do …`
 - Questions from scripts, with `rex.ui.input` and `rex.ui.pick`
-- Program status on tabs (OSC 7501), and desktop notifications
-- Port forwarding and pairing, through the `rex` command and the server
+- Program status on tabs (OSC 7501), with progress, sounds, and desktop notifications
+- Port forwarding, pairing, and Tailscale, through the `rex` command and the server
 - Light and dark appearance that follows the desktop
 
 ## Not Yet
 
 | Part | Missing |
 | --- | --- |
-| Terminal drawing | Images (Kitty graphics), and ligatures |
-| Mouse | Dropping files on a terminal |
+| Terminal drawing | Images (Kitty graphics), and smooth scrolling |
+| Files | Quick Look previews of files |
 | Tabs | Picture previews of tabs |
+| Quick terminal | A key that shows it from any app |
+| Settings | Some settings of Rex for Mac |
 | Themes | Rex's own 41 themes, which are Superlogical's artwork |
-| Questions from scripts | Picking more than one item |
 
 [Compared with Rex for Mac](/mac-parity/) compares each part with Rex for Mac.

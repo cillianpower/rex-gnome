@@ -32,6 +32,8 @@ struct Tokens {
     success: String,
     warning: String,
     danger: String,
+    magenta: String,
+    cyan: String,
 }
 
 fn rgba(color: Rgb, alpha: f64) -> String {
@@ -63,6 +65,8 @@ fn primer_tokens(dark: bool) -> Tokens {
         success: token("#116329", "#3fb950"),
         warning: token("#9d5c00", "#d29922"),
         danger: token("#cf222e", "#ff7b72"),
+        magenta: token("#8250df", "#bc8cff"),
+        cyan: token("#1b7c83", "#39c5cf"),
     }
 }
 
@@ -105,22 +109,99 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
         success: hex(theme.ansi[2]),
         warning: hex(theme.ansi[3]),
         danger: hex(theme.ansi[1]),
+        magenta: hex(theme.ansi[5]),
+        cyan: hex(theme.ansi[6]),
     }
 }
 
-fn tokens(theme: &TerminalTheme) -> Tokens {
+fn tokens(theme: &TerminalTheme, tint: bool) -> Tokens {
     match theme.name.as_str() {
         theme::DEFAULT_LIGHT => primer_tokens(false),
         theme::DEFAULT_DARK => primer_tokens(true),
-        _ => derived_tokens(theme),
+        _ if tint => derived_tokens(theme),
+        // Without the tint, the window keeps the default colors, and only
+        // the panes take the theme's.
+        _ => Tokens {
+            pane: hex(theme.background),
+            ..primer_tokens(theme.is_dark())
+        },
+    }
+}
+
+/// What the settings say about how the window looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// Whether the theme colors the window as well as the panes.
+    pub tint: bool,
+    /// How opaque the content of a pane without the focus is.
+    pub inactive_opacity: f64,
+    /// How strongly the surface of a pane without the focus is drawn.
+    pub inactive_surface: f64,
+    /// The color and strength of the border of the pane with the focus,
+    /// when it has one: `accent`, `text`, or a terminal color's name.
+    pub active_border: Option<(String, f64)>,
+    /// Whether that border fades from pane to pane.
+    pub animate_border: bool,
+    /// The size of the sidebar's text, in points.
+    pub sidebar_text_size: f64,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            tint: true,
+            inactive_opacity: 0.7,
+            inactive_surface: 1.0,
+            active_border: None,
+            animate_border: true,
+            sidebar_text_size: 11.0,
+        }
     }
 }
 
 const TEMPLATE: &str = include_str!("../data/style.css");
 
-fn css(theme: &TerminalTheme, inactive_opacity: f64) -> String {
-    let tokens = tokens(theme);
-    let opacity = format!("{inactive_opacity:.2}");
+fn css(theme: &TerminalTheme, look: &Look) -> String {
+    let tokens = tokens(theme, look.tint);
+    let opacity = format!("{:.2}", look.inactive_opacity);
+    let canvas = gdk::RGBA::parse(tokens.canvas.as_str()).ok();
+    // The surface of a pane without the focus, part of the way to the
+    // window's color.
+    let inactive_surface = match canvas {
+        Some(canvas) => {
+            let canvas = Rgb::new(
+                (canvas.red() * 255.0) as u8,
+                (canvas.green() * 255.0) as u8,
+                (canvas.blue() * 255.0) as u8,
+            );
+            hex(mix(canvas, theme.background, look.inactive_surface.clamp(0.0, 1.0)))
+        }
+        None => tokens.pane.clone(),
+    };
+    let active_border = match &look.active_border {
+        Some((color, opacity)) => {
+            let color = match color.as_str() {
+                "red" => theme.ansi[1],
+                "green" => theme.ansi[2],
+                "yellow" => theme.ansi[3],
+                "blue" => theme.ansi[4],
+                "magenta" => theme.ansi[5],
+                "cyan" => theme.ansi[6],
+                "text" => theme.foreground,
+                _ => theme.ansi[4],
+            };
+            // The default themes have their own accent.
+            if color == theme.ansi[4] && look.active_border.as_ref().is_some_and(|(name, _)| name == "accent") {
+                format!("alpha({}, {opacity:.2})", tokens.accent)
+            } else {
+                rgba(color, *opacity)
+            }
+        }
+        None => tokens.pane_border_focused.clone(),
+    };
+    let border_width = if look.active_border.is_some() { "2px" } else { "1px" }.to_owned();
+    let border_transition = if look.animate_border { "180ms" } else { "0ms" }.to_owned();
+    let sidebar_text_size = format!("{:.0}pt", look.sidebar_text_size);
     // Longer names come before the names they start with.
     let pairs = [
         ("@canvas@", &tokens.canvas),
@@ -142,7 +223,14 @@ fn css(theme: &TerminalTheme, inactive_opacity: f64) -> String {
         ("@success@", &tokens.success),
         ("@warning@", &tokens.warning),
         ("@danger@", &tokens.danger),
+        ("@magenta@", &tokens.magenta),
+        ("@cyan@", &tokens.cyan),
         ("@inactive_opacity@", &opacity),
+        ("@inactive_surface@", &inactive_surface),
+        ("@active_border@", &active_border),
+        ("@active_border_width@", &border_width),
+        ("@border_transition@", &border_transition),
+        ("@sidebar_text_size@", &sidebar_text_size),
     ];
     pairs
         .iter()
@@ -154,12 +242,12 @@ thread_local! {
 }
 
 /// Loads the styles for a theme, replacing the ones loaded before.
-pub fn load(theme: &TerminalTheme, inactive_opacity: f64) {
+pub fn load(theme: &TerminalTheme, look: &Look) {
     let Some(display) = gdk::Display::default() else {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&css(theme, inactive_opacity));
+    provider.load_from_string(&css(theme, look));
     PROVIDER.with_borrow_mut(|current| {
         if let Some(previous) = current.take() {
             gtk::style_context_remove_provider_for_display(&display, &previous);
@@ -176,7 +264,7 @@ mod tests {
     #[test]
     fn fills_in_every_token() {
         for theme in theme::all() {
-            let css = css(&theme, 0.7);
+            let css = css(&theme, &Look::default());
             assert!(
                 !css.contains('@'),
                 "{} leaves an unknown token in the styles",
@@ -187,8 +275,36 @@ mod tests {
 
     #[test]
     fn keeps_the_measured_colors_for_the_default_themes() {
-        assert!(css(&theme::default_for(true), 0.7).contains("#090d13"));
-        assert!(css(&theme::default_for(false), 0.7).contains("#f6f7f9"));
+        assert!(css(&theme::default_for(true), &Look::default()).contains("#090d13"));
+        assert!(css(&theme::default_for(false), &Look::default()).contains("#f6f7f9"));
+    }
+
+    #[test]
+    fn the_settings_change_the_styles() {
+        let nord = theme::find("Nord", true);
+        let plain = css(&nord, &Look::default());
+        // Without the tint, the window keeps the default dark colors.
+        let untinted = css(
+            &nord,
+            &Look {
+                tint: false,
+                ..Look::default()
+            },
+        );
+        assert!(!plain.contains("#090d13"));
+        assert!(untinted.contains("#090d13") && untinted.contains("#2e3440"));
+        // The pane with the focus gets a wider border in the chosen color.
+        let bordered = css(
+            &nord,
+            &Look {
+                active_border: Some(("red".to_owned(), 0.5)),
+                ..Look::default()
+            },
+        );
+        let red = nord.ansi[1];
+        assert!(bordered.contains(&format!("rgba({}, {}, {}, 0.5)", red.r, red.g, red.b)));
+        assert!(bordered.contains("border-width: 2px") && plain.contains("border-width: 1px"));
+        assert!(!bordered.contains('@'));
     }
 
     #[test]

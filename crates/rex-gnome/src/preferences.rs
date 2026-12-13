@@ -1,195 +1,535 @@
-//! The Settings dialog.
+//! The Settings dialog: a list of sections beside the section's settings,
+//! as in Rex for Mac.
+//!
+//! Most rows are made from the table in `settings.rs`. The lists below say
+//! which settings each section shows.
 
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::pango;
+use gtk::glib;
 use serde_json::Value;
 
 use crate::app::App;
 use crate::host::{Address, ConnectionState};
-use crate::settings::{ColorScheme, Settings};
+use crate::settings::{self, Kind, Settings, StatusActivity};
 use crate::theme;
 
+/// One row of a section.
+enum Entry {
+    /// A setting, by its action's name after `client.setting.`, or by its
+    /// group and key in the file for a setting without an action.
+    Setting(&'static str),
+    /// A row that is made by hand.
+    Custom(fn(&Rc<App>, &adw::Dialog) -> gtk::Widget),
+}
+
+struct Group {
+    title: &'static str,
+    description: &'static str,
+    entries: &'static [Entry],
+}
+
+struct Section {
+    name: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    groups: &'static [Group],
+    /// Adds what the lists can't describe, such as the hosts.
+    more: Option<fn(&Rc<App>, &adw::Dialog, &adw::PreferencesPage)>,
+}
+
+use Entry::{Custom, Setting};
+
+const SECTIONS: &[Section] = &[
+    Section {
+        name: "server",
+        title: "Server",
+        icon: "network-server-symbolic",
+        groups: &[],
+        more: Some(crate::server_settings::add),
+    },
+    Section {
+        name: "general",
+        title: "General",
+        icon: "preferences-system-symbolic",
+        groups: &[
+            Group {
+                title: "Client Info",
+                description: "How this app appears to Rex servers and the rex command.",
+                entries: &[Setting("general/client-label"), Setting("general/remote-control")],
+            },
+            Group {
+                title: "Undo Close",
+                description: "",
+                entries: &[Setting("general/undo-close-seconds")],
+            },
+        ],
+        more: None,
+    },
+    Section {
+        name: "hosts",
+        title: "Remote Hosts",
+        icon: "network-workgroup-symbolic",
+        groups: &[Group {
+            title: "SSH",
+            description: "How ssh reaches hosts with an ssh:// address.",
+            entries: &[
+                Setting("remote_hosts.ssh.agent"),
+                Setting("remote_hosts.ssh.custom_path"),
+            ],
+        }],
+        more: Some(add_hosts),
+    },
+    Section {
+        name: "interface",
+        title: "Interface",
+        icon: "applications-graphics-symbolic",
+        groups: &[
+            Group {
+                title: "Appearance",
+                description: "",
+                entries: &[
+                    Setting("interface.appearance.scheme"),
+                    Setting("interface.appearance.tint"),
+                ],
+            },
+            Group {
+                title: "Toolbar",
+                description: "",
+                entries: &[
+                    Setting("interface.toolbar.layout"),
+                    Setting("interface.toolbar.auto_hide_toolbar"),
+                ],
+            },
+            Group {
+                title: "Tabs",
+                description: "",
+                entries: &[
+                    Setting("interface.tabs.count"),
+                    Setting("interface.tabs.color"),
+                    Setting("interface.tab_behavior.fill"),
+                    Setting("interface.tab_closing.last_tab"),
+                ],
+            },
+            Group {
+                title: "Panes",
+                description: "",
+                entries: &[
+                    Setting("interface.panes.density"),
+                    Setting("interface.panes.headers"),
+                    Setting("interface.pane_padding.horizontal"),
+                    Setting("interface.pane_padding.vertical"),
+                    Setting("interface.pane_padding.color"),
+                ],
+            },
+            Group {
+                title: "Active Pane",
+                description: "",
+                entries: &[
+                    Setting("interface.active_panes.active_border"),
+                    Setting("interface.active_panes.active_border_color"),
+                    Setting("interface.active_panes.active_border_opacity"),
+                    Setting("interface.active_panes.active_border_animation"),
+                ],
+            },
+            Group {
+                title: "Inactive Panes",
+                description: "",
+                entries: &[
+                    Setting("interface.inactive_panes.content_opacity"),
+                    Setting("interface.inactive_panes.surface_opacity"),
+                ],
+            },
+            Group {
+                title: "Splits and Focus",
+                description: "",
+                entries: &[
+                    Setting("interface.splits_focus.autobalance"),
+                    Setting("interface.splits_focus.focus_follows_mouse"),
+                ],
+            },
+            Group {
+                title: "Floating Panes",
+                description: "",
+                entries: &[Setting("panes/chip-corner")],
+            },
+            Group {
+                title: "Window",
+                description: "",
+                entries: &[
+                    Setting("interface.window.sidebar_text_size"),
+                    Setting("interface.window.sidebar_swipe"),
+                ],
+            },
+            Group {
+                title: "Keyboard and Trackpad",
+                description: "",
+                entries: &[
+                    Setting("interface/list-vim-keys"),
+                    Setting("interface.keyboard_trackpad.use_gestures"),
+                ],
+            },
+            Group {
+                title: "Quick Terminal",
+                description: "A window on the session named “quick”. Bind a desktop shortcut to “gapplication action io.github.grikomsn.RexGnome do \"'client.quick_terminal.toggle'\"” to show it from any app.",
+                entries: &[
+                    Setting("quick-terminal/host"),
+                    Setting("quick-terminal/hide-on-blur"),
+                    Setting("quick-terminal/width"),
+                    Setting("quick-terminal/height"),
+                ],
+            },
+        ],
+        more: None,
+    },
+    Section {
+        name: "themes",
+        title: "Themes",
+        icon: "preferences-color-symbolic",
+        groups: &[
+            Group {
+                title: "Light Mode",
+                description: "",
+                entries: &[Custom(light_theme_row)],
+            },
+            Group {
+                title: "Dark Mode",
+                description: "",
+                entries: &[Custom(dark_theme_row)],
+            },
+            Group {
+                title: "Import Theme",
+                description: "Rex also reads Ghostty themes from ~/.config/rex-gnome/themes and ~/.config/ghostty/themes.",
+                entries: &[Custom(import_theme_row)],
+            },
+        ],
+        more: None,
+    },
+    Section {
+        name: "terminal",
+        title: "Terminal",
+        icon: "utilities-terminal-symbolic",
+        groups: &[
+            Group {
+                title: "Typography",
+                description: "",
+                entries: &[
+                    Custom(font_row),
+                    Setting("terminal.typography.size"),
+                    Setting("terminal.typography.line_height"),
+                    Setting("terminal.advanced_fonts.character_spacing"),
+                    Setting("terminal.advanced_fonts.ligatures"),
+                    Setting("terminal.advanced_fonts.bold_italic"),
+                    Setting("terminal.advanced_fonts.smoothing"),
+                    Setting("terminal.advanced_fonts.fallback_fonts"),
+                ],
+            },
+            Group {
+                title: "Colors",
+                description: "",
+                entries: &[
+                    Setting("terminal.colors.contrast"),
+                    Setting("terminal.colors.palette"),
+                    Setting("terminal.colors.bold_bright"),
+                ],
+            },
+            Group {
+                title: "Cursor",
+                description: "Programs can choose their own cursor. These apply when they don’t.",
+                entries: &[
+                    Setting("terminal.cursor.style"),
+                    Setting("terminal.cursor.blink"),
+                    Setting("terminal.cursor.interval"),
+                    Setting("terminal.cursor.force"),
+                ],
+            },
+            Group {
+                title: "Keyboard",
+                description: "",
+                entries: &[Setting("terminal.keyboard.sequence_hints")],
+            },
+            Group {
+                title: "Selection",
+                description: "",
+                entries: &[
+                    Setting("terminal.selection.copy_on_select"),
+                    Setting("terminal.selection.foreground"),
+                    Setting("terminal.selection.background"),
+                    Setting("general/clipboard-write"),
+                ],
+            },
+            Group {
+                title: "Links",
+                description: "",
+                entries: &[Setting("terminal/open-links"), Setting("terminal.links.custom_schemes")],
+            },
+            Group {
+                title: "Integrated Path Browser",
+                description: "",
+                entries: &[Setting("terminal.path_browser.recent_paths")],
+            },
+            Group {
+                title: "Titles",
+                description: "",
+                entries: &[Setting("terminal.titles.prefer_generated")],
+            },
+            Group {
+                title: "New Sessions",
+                description: "",
+                entries: &[
+                    Setting("terminal.new_sessions.default_folder"),
+                    Setting("terminal.shell.command"),
+                ],
+            },
+        ],
+        more: None,
+    },
+    Section {
+        name: "shortcuts",
+        title: "Shortcuts",
+        icon: "preferences-desktop-keyboard-shortcuts-symbolic",
+        groups: &[],
+        more: Some(add_shortcuts),
+    },
+    Section {
+        name: "integrations",
+        title: "Integrations",
+        icon: "application-x-addon-symbolic",
+        groups: &[Group {
+            title: "Coding Agents",
+            description: "Teach Claude Code, Codex, and other agents how to use Rex. This installs Rex’s skill and its session hooks with “rex skill setup”.",
+            entries: &[Custom(agents_row)],
+        }],
+        more: None,
+    },
+    Section {
+        name: "notifications",
+        title: "Notifications",
+        icon: "preferences-system-notifications-symbolic",
+        groups: &[
+            Group {
+                title: "Program Activity",
+                description: "What Rex does when a program reports its status. Muted tabs never notify.",
+                entries: &[
+                    Setting("notifications.activity.tab_activity"),
+                    Setting("notifications.activity.idle_in_activity"),
+                    Setting("general/activity-by-session"),
+                    Setting("notifications.activity.system_notifications"),
+                    Setting("notifications.activity.sounds"),
+                    Setting("notifications.activity.sound_volume"),
+                    Setting("notifications.activity.status_working"),
+                    Setting("notifications.activity.status_blocked"),
+                    Setting("notifications.activity.status_error"),
+                    Setting("notifications.activity.status_done"),
+                ],
+            },
+            Group {
+                title: "Desktop Notifications",
+                description: "",
+                entries: &[Setting("notifications.macos.terminal_notifications")],
+            },
+        ],
+        more: None,
+    },
+];
+
+/// The setting an entry names.
+fn find_setting(id: &str) -> Option<&'static settings::SettingDef> {
+    match id.split_once('/') {
+        Some((group, key)) => settings::find_key(group, key),
+        None => settings::find(id),
+    }
+}
+
 /// Changes the settings, saves them, and puts them into effect.
-fn change(app: &Rc<App>, update: impl FnOnce(&mut Settings)) {
+pub(crate) fn change(app: &Rc<App>, update: impl FnOnce(&mut Settings)) {
     update(&mut app.settings.borrow_mut());
     app.settings.borrow().save();
     app.apply_settings_everywhere();
 }
 
-fn switch_row(
-    app: &Rc<App>,
-    title: &str,
-    subtitle: &str,
-    active: bool,
-    update: fn(&mut Settings, bool),
-) -> adw::SwitchRow {
-    let row = adw::SwitchRow::builder()
-        .title(title)
-        .subtitle(subtitle)
-        .active(active)
-        .build();
-    let weak = Rc::downgrade(app);
-    row.connect_active_notify(move |row| {
-        if let Some(app) = weak.upgrade() {
-            let active = row.is_active();
-            change(&app, |settings| update(settings, active));
-        }
-    });
-    row
+/// Escapes text for a row's title, which reads Pango markup.
+pub(crate) fn glib_escape(text: &str) -> String {
+    glib::markup_escape_text(text).to_string()
 }
 
-fn spin_row(
-    app: &Rc<App>,
-    title: &str,
-    subtitle: &str,
-    (minimum, maximum, step): (f64, f64, f64),
-    value: f64,
-    update: fn(&mut Settings, f64),
-) -> adw::SpinRow {
-    let row = adw::SpinRow::with_range(minimum, maximum, step);
-    row.set_title(title);
-    row.set_subtitle(subtitle);
-    row.set_digits(2);
-    row.set_value(value);
+/// Turns one part of what a status does on or off.
+type SetPart = fn(&mut StatusActivity, bool);
+
+/// The row for a setting, made for its kind.
+fn setting_row(app: &Rc<App>, def: &'static settings::SettingDef) -> gtk::Widget {
+    let current = app.settings.borrow().clone();
     let weak = Rc::downgrade(app);
-    row.connect_value_notify(move |row| {
-        if let Some(app) = weak.upgrade() {
-            let value = row.value();
-            change(&app, |settings| update(settings, value));
+    let title = glib_escape(def.title);
+    let subtitle = glib_escape(def.description);
+    match &def.kind {
+        Kind::Bool { get, set } => {
+            let row = adw::SwitchRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .active(get(&current))
+                .build();
+            let set = *set;
+            row.connect_active_notify(move |row| {
+                if let Some(app) = weak.upgrade() {
+                    let active = row.is_active();
+                    change(&app, |settings| set(settings, active));
+                }
+            });
+            row.upcast()
         }
-    });
-    row
+        Kind::Choice { choices, get, set } => {
+            let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
+            let row = adw::ComboRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .model(&gtk::StringList::new(&labels))
+                .build();
+            let value = get(&current);
+            if let Some(position) = choices.iter().position(|(choice, _)| *choice == value) {
+                row.set_selected(position as u32);
+            }
+            let (choices, set) = (*choices, *set);
+            row.connect_selected_notify(move |row| {
+                if let (Some(app), Some((choice, _))) = (weak.upgrade(), choices.get(row.selected() as usize)) {
+                    change(&app, |settings| set(settings, choice));
+                }
+            });
+            row.upcast()
+        }
+        Kind::Number {
+            range,
+            step,
+            digits,
+            get,
+            set,
+        } => {
+            let row = adw::SpinRow::with_range(range.0, range.1, *step);
+            row.set_title(&title);
+            row.set_subtitle(&subtitle);
+            row.set_digits(*digits);
+            row.set_value(get(&current));
+            let set = *set;
+            row.connect_value_notify(move |row| {
+                if let Some(app) = weak.upgrade() {
+                    let value = row.value();
+                    change(&app, |settings| set(settings, value));
+                }
+            });
+            row.upcast()
+        }
+        Kind::Text { get, set } => {
+            let row = adw::EntryRow::builder()
+                .title(title)
+                .text(get(&current))
+                .show_apply_button(true)
+                .build();
+            row.set_tooltip_text(Some(def.description));
+            let set = *set;
+            row.connect_apply(move |row| {
+                if let Some(app) = weak.upgrade() {
+                    let text = row.text().to_string();
+                    change(&app, |settings| set(settings, &text));
+                }
+            });
+            row.upcast()
+        }
+        Kind::Status(index) => {
+            let index = *index;
+            let row = adw::ExpanderRow::builder().title(title).subtitle(subtitle).build();
+            let status = current.status[index];
+            let parts: [(&str, bool, SetPart); 3] = [
+                ("Show in Tabs", status.tabs, |status, on| status.tabs = on),
+                ("Notify", status.notifications, |status, on| status.notifications = on),
+                ("Play a Sound", status.sound, |status, on| status.sound = on),
+            ];
+            for (label, active, set) in parts {
+                let part = adw::SwitchRow::builder().title(label).active(active).build();
+                let weak = weak.clone();
+                part.connect_active_notify(move |part| {
+                    if let Some(app) = weak.upgrade() {
+                        let active = part.is_active();
+                        change(&app, |settings| set(&mut settings.status[index], active));
+                    }
+                });
+                row.add_row(&part);
+            }
+            row.upcast()
+        }
+    }
 }
 
-fn theme_row(
-    app: &Rc<App>,
-    title: &str,
-    names: &[String],
-    current: &str,
-    update: fn(&mut Settings, String),
-) -> adw::ComboRow {
+fn theme_row(app: &Rc<App>, title: &str, dark: bool) -> gtk::Widget {
+    let names: Vec<String> = theme::all().into_iter().map(|theme| theme.name).collect();
     let model = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let row = adw::ComboRow::builder().title(title).model(&model).build();
-    if let Some(position) = names.iter().position(|name| name == current) {
+    let current = {
+        let settings = app.settings.borrow();
+        if dark {
+            settings.theme_dark.clone()
+        } else {
+            settings.theme_light.clone()
+        }
+    };
+    if let Some(position) = names.iter().position(|name| *name == current) {
         row.set_selected(position as u32);
     }
     let weak = Rc::downgrade(app);
-    let names = names.to_vec();
     row.connect_selected_notify(move |row| {
         if let (Some(app), Some(name)) = (weak.upgrade(), names.get(row.selected() as usize)) {
             let name = name.clone();
-            change(&app, |settings| update(settings, name));
+            change(&app, |settings| {
+                if dark {
+                    settings.theme_dark = name;
+                } else {
+                    settings.theme_light = name;
+                }
+            });
         }
     });
-    row
+    row.upcast()
 }
 
-fn general_page(app: &Rc<App>, settings: &Settings) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("General")
-        .icon_name("preferences-system-symbolic")
-        .build();
-
-    let control = adw::PreferencesGroup::builder().title("Remote Control").build();
-    control.add(&switch_row(
-        app,
-        "Let Other Clients Run Actions",
-        "Scripts and agents can drive this window, as with “rex -C CLIENT do ACTION”.",
-        settings.remote_control,
-        |settings, active| settings.remote_control = active,
-    ));
-    page.add(&control);
-
-    let selection = adw::PreferencesGroup::builder().title("Selection").build();
-    selection.add(&switch_row(
-        app,
-        "Copy on Select",
-        "Selecting text also copies it to the clipboard.",
-        settings.copy_on_select,
-        |settings, active| settings.copy_on_select = active,
-    ));
-    selection.add(&switch_row(
-        app,
-        "Let Programs Copy",
-        "Programs in a terminal, also on other machines, can put text on the clipboard with OSC 52.",
-        settings.clipboard_write,
-        |settings, active| settings.clipboard_write = active,
-    ));
-    page.add(&selection);
-
-    let sessions = adw::PreferencesGroup::builder().title("Sessions").build();
-    sessions.add(&switch_row(
-        app,
-        "Close a Session with Its Last Tab",
-        "Otherwise the session stays, with no tabs.",
-        settings.close_empty_sessions,
-        |settings, active| settings.close_empty_sessions = active,
-    ));
-    page.add(&sessions);
-    page
+fn light_theme_row(app: &Rc<App>, _dialog: &adw::Dialog) -> gtk::Widget {
+    theme_row(app, "Light Theme", false)
 }
 
-fn appearance_page(app: &Rc<App>, settings: &Settings) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Appearance")
-        .icon_name("applications-graphics-symbolic")
-        .build();
+fn dark_theme_row(app: &Rc<App>, _dialog: &adw::Dialog) -> gtk::Widget {
+    theme_row(app, "Dark Theme", true)
+}
 
-    let colors = adw::PreferencesGroup::builder().title("Colors").build();
-    let scheme = adw::ComboRow::builder()
-        .title("Color Scheme")
-        .model(&gtk::StringList::new(&["Follow the Desktop", "Light", "Dark"]))
-        .build();
-    scheme.set_selected(match settings.color_scheme {
-        ColorScheme::System => 0,
-        ColorScheme::Light => 1,
-        ColorScheme::Dark => 2,
-    });
+/// A row that closes the dialog and runs one of the app's actions.
+fn action_row(app: &Rc<App>, dialog: &adw::Dialog, title: &str, action: &'static str) -> gtk::Widget {
+    let row = adw::ButtonRow::builder().title(title).build();
     let weak = Rc::downgrade(app);
-    scheme.connect_selected_notify(move |row| {
-        if let Some(app) = weak.upgrade() {
-            let scheme = match row.selected() {
-                1 => ColorScheme::Light,
-                2 => ColorScheme::Dark,
-                _ => ColorScheme::System,
-            };
-            change(&app, |settings| settings.color_scheme = scheme);
+    row.connect_activated(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            // The action asks its own questions, so the dialog steps aside.
+            dialog.close();
+            if let Some(app) = weak.upgrade() {
+                app.run(action, &Value::Null);
+            }
         }
-    });
-    colors.add(&scheme);
-
-    let names: Vec<String> = theme::all().into_iter().map(|theme| theme.name).collect();
-    colors.add(&theme_row(
-        app,
-        "Light Theme",
-        &names,
-        &settings.theme_light,
-        |settings, name| {
-            settings.theme_light = name;
-        },
     ));
-    colors.add(&theme_row(
-        app,
-        "Dark Theme",
-        &names,
-        &settings.theme_dark,
-        |settings, name| {
-            settings.theme_dark = name;
-        },
-    ));
-    page.add(&colors);
+    row.upcast()
+}
 
-    let terminal = adw::PreferencesGroup::builder()
-        .title("Terminal")
-        .description("More themes are read from ~/.config/rex-gnome/themes and ~/.config/ghostty/themes.")
-        .build();
+fn import_theme_row(app: &Rc<App>, dialog: &adw::Dialog) -> gtk::Widget {
+    action_row(app, dialog, "Import Theme…", "client.theme.import")
+}
+
+fn agents_row(app: &Rc<App>, dialog: &adw::Dialog) -> gtk::Widget {
+    action_row(app, dialog, "Integrate with Available Agents…", "client.agents.setup")
+}
+
+fn font_row(app: &Rc<App>, _dialog: &adw::Dialog) -> gtk::Widget {
     let font_button = gtk::FontDialogButton::new(Some(gtk::FontDialog::new()));
     font_button.set_valign(gtk::Align::Center);
-    if !settings.font.is_empty() {
-        font_button.set_font_desc(&pango::FontDescription::from_string(&settings.font));
-    }
+    // With no font chosen, the button shows the desktop's, which is in use.
+    font_button.set_font_desc(&app.settings.borrow().font_description());
     let weak = Rc::downgrade(app);
     font_button.connect_font_desc_notify(move |button| {
         if let (Some(app), Some(font)) = (weak.upgrade(), button.font_desc()) {
@@ -208,49 +548,17 @@ fn appearance_page(app: &Rc<App>, settings: &Settings) -> adw::PreferencesPage {
             change(&app, |settings| settings.font.clear());
         }
     });
-    let font_row = adw::ActionRow::builder()
-        .title("Font")
+    let row = adw::ActionRow::builder()
+        .title("Terminal Font")
         .subtitle("The desktop’s monospace font, unless you choose one.")
         .build();
-    font_row.add_suffix(&font_button);
-    font_row.add_suffix(&system_font);
-    terminal.add(&font_row);
-    terminal.add(&spin_row(
-        app,
-        "Line Height",
-        "A row’s height, as a multiple of the font’s line.",
-        (1.0, 2.0, 0.05),
-        settings.line_height,
-        |settings, value| settings.line_height = value,
-    ));
-    page.add(&terminal);
-
-    let panes = adw::PreferencesGroup::builder().title("Panes").build();
-    panes.add(&switch_row(
-        app,
-        "Pane Headers",
-        "Show each pane’s title and buttons above it.",
-        settings.pane_headers,
-        |settings, active| settings.pane_headers = active,
-    ));
-    panes.add(&spin_row(
-        app,
-        "Inactive Pane Opacity",
-        "How strongly panes without the focus are drawn.",
-        (0.3, 1.0, 0.05),
-        settings.inactive_pane_opacity,
-        |settings, value| settings.inactive_pane_opacity = value,
-    ));
-    page.add(&panes);
-    page
+    row.add_suffix(&font_button);
+    row.add_suffix(&system_font);
+    row.upcast()
 }
 
-fn hosts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Hosts")
-        .name("hosts")
-        .icon_name("network-server-symbolic")
-        .build();
+/// The hosts, and what can be done with them.
+fn add_hosts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
     let group = adw::PreferencesGroup::builder()
         .title("Hosts")
         .description("The local server keeps this list, and every Rex client on this computer shares it.")
@@ -258,6 +566,12 @@ fn hosts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Preference
     for host in app.hosts.borrow().iter() {
         let address = match &host.address {
             Address::Direct(endpoint) => endpoint.to_string(),
+            // The address in use, of the ones the host name stands for.
+            Address::Bare(candidates) => host
+                .endpoint()
+                .or_else(|| candidates.first().cloned())
+                .map(|endpoint| endpoint.to_string())
+                .unwrap_or_default(),
             Address::Ssh(target) => match target.port {
                 Some(port) => format!("ssh://{}:{port}", target.destination),
                 None => format!("ssh://{}", target.destination),
@@ -266,6 +580,7 @@ fn hosts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Preference
         let state = match host.state() {
             ConnectionState::Connected => "Connected".to_owned(),
             ConnectionState::Connecting => "Connecting…".to_owned(),
+            ConnectionState::Disconnected(_) if host.is_paused() => "Disconnected".to_owned(),
             ConnectionState::Disconnected(reason) => format!("Offline: {reason}"),
         };
         let row = adw::ActionRow::builder()
@@ -273,6 +588,25 @@ fn hosts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Preference
             .subtitle(glib_escape(&format!("{address}\n{state}")))
             .build();
         row.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
+        if !host.is_local() {
+            let connected = !host.is_paused();
+            let toggle = gtk::Button::with_label(if connected { "Disconnect" } else { "Connect" });
+            toggle.add_css_class("flat");
+            toggle.set_valign(gtk::Align::Center);
+            let weak = Rc::downgrade(app);
+            let host = host.clone();
+            toggle.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_host_connected(&host, !connected);
+                    }
+                    dialog.close();
+                }
+            ));
+            row.add_suffix(&toggle);
+        }
         group.add(&row);
     }
     page.add(&group);
@@ -281,160 +615,16 @@ fn hosts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Preference
     for (title, action) in [
         ("Add Remote Host…", "client.host.add"),
         ("Remove Host…", "client.host.remove"),
-        ("Pair a Device…", "client.pair_device"),
+        ("Forward Port…", "client.host.forward_port"),
     ] {
-        let row = adw::ButtonRow::builder().title(title).build();
-        let weak = Rc::downgrade(app);
-        row.connect_activated(glib::clone!(
-            #[weak]
-            dialog,
-            move |_| {
-                // The palette asks the question, so the dialog steps aside.
-                dialog.close();
-                if let Some(app) = weak.upgrade() {
-                    app.run(action, &Value::Null);
-                }
-            }
-        ));
-        actions.add(&row);
+        actions.add(&action_row(app, dialog, title, action));
     }
     page.add(&actions);
-    page
 }
 
-/// Escapes text for a row's title, which reads Pango markup.
-fn glib_escape(text: &str) -> String {
-    gtk::glib::markup_escape_text(text).to_string()
-}
-
-use gtk::glib;
-
-fn combo_row(
-    app: &Rc<App>,
-    title: &str,
-    choices: &[(&'static str, &'static str)],
-    current: &str,
-    update: fn(&mut Settings, String),
-) -> adw::ComboRow {
-    let model = gtk::StringList::new(&choices.iter().map(|(_, label)| *label).collect::<Vec<_>>());
-    let row = adw::ComboRow::builder().title(title).model(&model).build();
-    if let Some(position) = choices.iter().position(|(value, _)| *value == current) {
-        row.set_selected(position as u32);
-    }
-    let weak = Rc::downgrade(app);
-    let values: Vec<&'static str> = choices.iter().map(|(value, _)| *value).collect();
-    row.connect_selected_notify(move |row| {
-        if let (Some(app), Some(value)) = (weak.upgrade(), values.get(row.selected() as usize)) {
-            let value = (*value).to_owned();
-            change(&app, |settings| update(settings, value));
-        }
-    });
-    row
-}
-
-fn terminal_page(app: &Rc<App>, settings: &Settings, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Terminal")
-        .name("terminal")
-        .icon_name("utilities-terminal-symbolic")
-        .build();
-    let cursor = adw::PreferencesGroup::builder()
-        .title("Cursor")
-        .description("Programs can choose their own cursor. These apply when they don’t.")
-        .build();
-    cursor.add(&combo_row(
-        app,
-        "Shape",
-        &[("block", "Block"), ("bar", "Bar"), ("underline", "Underline")],
-        &settings.cursor_style,
-        |settings, value| settings.cursor_style = value,
-    ));
-    cursor.add(&switch_row(
-        app,
-        "Blink",
-        "",
-        settings.cursor_blink,
-        |settings, active| settings.cursor_blink = active,
-    ));
-    page.add(&cursor);
-
-    let links = adw::PreferencesGroup::builder().title("Links").build();
-    links.add(&switch_row(
-        app,
-        "Open Links with Ctrl+Click",
-        "Links that programs mark, and web addresses in the text.",
-        settings.open_links,
-        |settings, active| settings.open_links = active,
-    ));
-    page.add(&links);
-
-    let themes = adw::PreferencesGroup::builder()
-        .title("Themes")
-        .description("Rex reads Ghostty themes from ~/.config/rex-gnome/themes and ~/.config/ghostty/themes.")
-        .build();
-    let import = adw::ButtonRow::builder().title("Import Theme…").build();
-    let weak = Rc::downgrade(app);
-    import.connect_activated(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| {
-            dialog.close();
-            if let Some(app) = weak.upgrade() {
-                app.run("client.theme.import", &Value::Null);
-            }
-        }
-    ));
-    themes.add(&import);
-    page.add(&themes);
-    page
-}
-
-fn notifications_page(app: &Rc<App>, settings: &Settings) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Notifications")
-        .name("notifications")
-        .icon_name("preferences-system-notifications-symbolic")
-        .build();
-    let group = adw::PreferencesGroup::builder()
-        .title("Desktop Notifications")
-        .description("Shown while Rex is in the background. Muted tabs never notify.")
-        .build();
-    group.add(&switch_row(
-        app,
-        "Notify",
-        "When a program asks to, or is waiting on you, or fails.",
-        settings.notifications,
-        |settings, active| settings.notifications = active,
-    ));
-    group.add(&switch_row(
-        app,
-        "Notify When Work Is Done",
-        "When a program reports that it finished.",
-        settings.notify_done,
-        |settings, active| settings.notify_done = active,
-    ));
-    page.add(&group);
-
-    let activity = adw::PreferencesGroup::builder().title("Activity").build();
-    activity.add(&switch_row(
-        app,
-        "Group by Session",
-        "Otherwise, the programs that most need you come first.",
-        settings.activity_by_session,
-        |settings, active| settings.activity_by_session = active,
-    ));
-    page.add(&activity);
-    page
-}
-
-/// The Shortcuts page: each action's keys, and a button to record new
+/// The Shortcuts section: each action's keys, and a button to record new
 /// ones.
-fn shortcuts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .title("Shortcuts")
-        .name("shortcuts")
-        .icon_name("preferences-desktop-keyboard-shortcuts-symbolic")
-        .build();
+fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
     let intro = adw::PreferencesGroup::builder()
         .description("Keys bound in ~/.config/rex/init.lua apply too. A key recorded here takes the place of the app’s own keys for the action.")
         .build();
@@ -442,7 +632,7 @@ fn shortcuts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Prefer
     let keymap = app.keymap();
     let recorded = crate::shortcuts::load();
     let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
-    for action in crate::actions::ACTIONS.iter().filter(|action| action.in_palette) {
+    for action in crate::actions::all().filter(|action| action.in_palette) {
         let group = match groups.iter().find(|(category, _)| *category == action.category) {
             Some((_, group)) => group.clone(),
             None => {
@@ -502,7 +692,6 @@ fn shortcuts_page(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Prefer
     for (_, group) in groups {
         page.add(&group);
     }
-    page
 }
 
 fn is_modifier(key: gtk::gdk::Key) -> bool {
@@ -583,33 +772,250 @@ pub fn record_shortcut(
     prompt.present(Some(parent));
 }
 
-/// Opens the Settings dialog on one of its pages, by name.
+/// The page of one section.
+fn section_page(app: &Rc<App>, dialog: &adw::Dialog, section: &Section) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    for group in section.groups {
+        let widget = adw::PreferencesGroup::builder()
+            .title(group.title)
+            .description(group.description)
+            .build();
+        for entry in group.entries {
+            match entry {
+                Setting(id) => match find_setting(id) {
+                    Some(def) => widget.add(&setting_row(app, def)),
+                    None => tracing::error!(id, "the Settings dialog names an unknown setting"),
+                },
+                Custom(build) => widget.add(&build(app, dialog)),
+            }
+        }
+        page.add(&widget);
+    }
+    if let Some(more) = section.more {
+        more(app, dialog, &page);
+    }
+    page
+}
+
+/// A page of the settings whose names or descriptions hold the words
+/// searched for.
+fn search_page(app: &Rc<App>, query: &str) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let query = query.to_lowercase();
+    let mut found = false;
+    for section in SECTIONS {
+        let ids = section
+            .groups
+            .iter()
+            .flat_map(|group| group.entries)
+            .filter_map(|entry| match entry {
+                Setting(id) => find_setting(id),
+                Custom(_) => None,
+            })
+            .filter(|def| def.title.to_lowercase().contains(&query) || def.description.to_lowercase().contains(&query));
+        let group = adw::PreferencesGroup::builder().title(section.title).build();
+        let mut any = false;
+        for def in ids {
+            group.add(&setting_row(app, def));
+            any = true;
+        }
+        if any {
+            page.add(&group);
+            found = true;
+        }
+    }
+    if !found {
+        let group = adw::PreferencesGroup::builder()
+            .description("No setting matches. Shortcuts, themes, and hosts are in their own sections.")
+            .build();
+        page.add(&group);
+    }
+    page
+}
+
+/// Opens the Settings dialog on one of its sections, by name.
 pub fn show_page(app: &Rc<App>, name: &str) {
-    let dialog = build(app);
-    dialog.set_visible_page_name(name);
-    dialog.present(Some(&app.window));
+    build(app, name).present(Some(&app.window));
 }
 
 /// Opens the Settings dialog over the window.
 pub fn show(app: &Rc<App>) {
-    build(app).present(Some(&app.window));
+    build(app, "general").present(Some(&app.window));
 }
 
-fn build(app: &Rc<App>) -> adw::PreferencesDialog {
-    let settings = app.settings.borrow().clone();
-    let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Settings");
-    dialog.set_search_enabled(true);
-    dialog.add(&general_page(app, &settings));
-    dialog.add(&appearance_page(app, &settings));
-    dialog.add(&terminal_page(app, &settings, &dialog));
-    dialog.add(&shortcuts_page(app, &dialog));
-    dialog.add(&notifications_page(app, &settings));
-    dialog.add(&hosts_page(app, &dialog));
+fn build(app: &Rc<App>, start: &str) -> adw::Dialog {
+    let dialog = adw::Dialog::builder()
+        .title("Settings")
+        .content_width(860)
+        .content_height(620)
+        .build();
+
+    let list = gtk::ListBox::new();
+    list.add_css_class("navigation-sidebar");
+    list.set_selection_mode(gtk::SelectionMode::Browse);
+    for section in SECTIONS {
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        content.set_margin_top(8);
+        content.set_margin_bottom(8);
+        content.append(&gtk::Image::from_icon_name(section.icon));
+        content.append(&gtk::Label::new(Some(section.title)));
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&content));
+        row.set_widget_name(section.name);
+        list.append(&row);
+    }
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search"));
+    search.set_margin_start(8);
+    search.set_margin_end(8);
+    search.set_margin_bottom(6);
+    let list_scroller = gtk::ScrolledWindow::new();
+    list_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    list_scroller.set_child(Some(&list));
+    let sidebar = adw::ToolbarView::new();
+    sidebar.add_top_bar(&adw::HeaderBar::new());
+    sidebar.add_top_bar(&search);
+    sidebar.set_content(Some(&list_scroller));
+
+    let holder = adw::Bin::new();
+    let content = adw::ToolbarView::new();
+    content.add_top_bar(&adw::HeaderBar::new());
+    content.set_content(Some(&holder));
+    let content_page = adw::NavigationPage::builder().title("Settings").child(&content).build();
+
+    let split = adw::NavigationSplitView::new();
+    split.set_min_sidebar_width(200.0);
+    split.set_max_sidebar_width(240.0);
+    split.set_sidebar(Some(
+        &adw::NavigationPage::builder().title("Settings").child(&sidebar).build(),
+    ));
+    split.set_content(Some(&content_page));
+    dialog.set_child(Some(&split));
+
+    let show_section = {
+        let weak = Rc::downgrade(app);
+        let holder = holder.clone();
+        let content_page = content_page.clone();
+        let dialog = dialog.downgrade();
+        let split = split.clone();
+        move |name: &str| {
+            let (Some(app), Some(dialog)) = (weak.upgrade(), dialog.upgrade()) else {
+                return;
+            };
+            let Some(section) = SECTIONS.iter().find(|section| section.name == name) else {
+                return;
+            };
+            holder.set_child(Some(&section_page(&app, &dialog, section)));
+            content_page.set_title(section.title);
+            split.set_show_content(true);
+        }
+    };
+    list.connect_row_selected({
+        let show_section = show_section.clone();
+        let search = search.clone();
+        move |_, row| {
+            if let Some(row) = row
+                && search.text().is_empty()
+            {
+                show_section(&row.widget_name());
+            }
+        }
+    });
+    search.connect_search_changed({
+        let weak = Rc::downgrade(app);
+        let list = list.clone();
+        let holder = holder.clone();
+        let content_page = content_page.clone();
+        move |search| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let query = search.text();
+            if query.trim().is_empty() {
+                if let Some(row) = list.selected_row() {
+                    show_section(&row.widget_name());
+                }
+            } else {
+                holder.set_child(Some(&search_page(&app, query.trim())));
+                content_page.set_title("Search");
+            }
+        }
+    });
+
+    // The search field takes Escape for itself: once to empty it, and
+    // then to close the dialog as Escape does anywhere else in it.
+    search.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |search| {
+            if search.text().is_empty() {
+                dialog.close();
+            } else {
+                search.set_text("");
+            }
+        }
+    ));
+
+    let start = SECTIONS.iter().position(|section| section.name == start).unwrap_or(1);
+    if let Some(row) = list.row_at_index(start as i32) {
+        list.select_row(Some(&row));
+    }
     dialog.connect_closed(glib::clone!(
         #[weak]
         app,
         move |_| app.focus_terminal()
     ));
     dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_setting_exists_and_is_listed_once() {
+        let mut seen = Vec::new();
+        for section in SECTIONS {
+            for entry in section.groups.iter().flat_map(|group| group.entries) {
+                if let Setting(id) = entry {
+                    assert!(find_setting(id).is_some(), "{id} is not a setting");
+                    assert!(!seen.contains(id), "{id} is listed twice");
+                    seen.push(id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_with_a_place_in_the_file_is_in_the_dialog() {
+        // These have a control of their own: the theme and font rows, and
+        // the sidebar button.
+        let elsewhere = [
+            "themes.light.palette",
+            "themes.dark.palette",
+            "terminal.typography.font",
+            "terminal.typography.style",
+            "general/show-sidebar",
+        ];
+        let listed: Vec<&str> = SECTIONS
+            .iter()
+            .flat_map(|section| section.groups)
+            .flat_map(|group| group.entries)
+            .filter_map(|entry| match entry {
+                Setting(id) => Some(*id),
+                Custom(_) => None,
+            })
+            .collect();
+        for def in settings::DEFS {
+            let id = if def.name.is_empty() {
+                format!("{}/{}", def.group, def.key)
+            } else {
+                def.name.to_owned()
+            };
+            assert!(
+                listed.contains(&id.as_str()) || elsewhere.contains(&id.as_str()),
+                "{id} has no row in the Settings dialog"
+            );
+        }
+    }
 }

@@ -44,6 +44,8 @@ SHELL = ["env", "-i", "TERM=xterm-256color", "HOME=/tmp", "PATH=/usr/bin:/bin", 
 INIT_LUA = """
 rex.bind("ctrl+shift+y", "client.tab.new")
 rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+b>n", "client.tab.next")
+rex.bind("ctrl+b>shift+/", "client.key_hints.show")
 rex.bind("ctrl+shift+g", function(ctx) rex.session.set_label{ label = "lua-ran" } end)
 rex.mode("nav", { exclusive = true })
 rex.bind("ctrl+shift+m", "client.mode.enter", { name = "nav" })
@@ -71,6 +73,21 @@ rex.action{
     rex.session.set_label{ label = fruit or "pick-cancelled" }
   end,
 }
+rex.action{
+  name = "ask_many",
+  title = "Ask Many",
+  run = function(ctx)
+    local picked = rex.ui.pick{
+      title = "Stage files", multiple = true, confirm = "Stage",
+      items = {
+        { id = "a.txt", icon = "document", selected = true },
+        { id = "b.txt", title = "b-file", subtitle = "docs", icon = "folder", detail = "??" },
+        { id = "c.txt", icon = "no-such-picture" },
+      },
+    }
+    rex.session.set_label{ label = picked and ("many:" .. table.concat(picked, ",")) or "many-cancelled" }
+  end,
+}
 rex.unbind("ctrl+shift+e")
 rex.action{
   name = "queue_tab",
@@ -82,6 +99,7 @@ rex.mode("pass", { exclusive = false })
 rex.bind("ctrl+shift+u", "client.mode.enter", { name = "pass" })
 rex.bind("pass/escape", "client.mode.exit")
 rex.unbind("pass/ctrl+shift+y")
+rex.bind("ctrl+shift+f11", "no_such_action_anywhere")
 """
 
 
@@ -220,17 +238,20 @@ class Harness:
             # GTK's own input method, the same on every machine, whatever
             # the desktop around the run uses.
             "GTK_IM_MODULE": "gtk-im-context-simple",
+            # Links are noted, and no other app is started for them.
+            "REX_GNOME_NO_LAUNCH": "1",
             "RUST_LOG": "warn,rex_gnome=debug",
             "RUST_BACKTRACE": "1",
         })
         env.update(extra)
         return env
 
-    def start_app(self, **extra):
+    def start_app(self, connected=True, **extra):
         self.spawn("app", [APP], env=self.app_env(**extra))
         self.until("the app's window", lambda: self.xdo("search", "--onlyvisible", "--name", "Rex", check=False))
         self.focus_window()
-        self.until("the app to connect", lambda: self.state()["hosts"][0]["state"] == "connected")
+        if connected:
+            self.until("the app to connect", lambda: self.state()["hosts"][0]["state"] == "connected")
 
     def focus_window(self):
         """Gives the main window the keyboard. The display has no window
@@ -600,6 +621,18 @@ def test_palette(h):
     h.key("Return")
     h.until("the tab to be renamed",
             lambda: any(w["label"] == "renamed tab" for w in h.inspect(session_id)["windows"]))
+    # With nothing typed, the prompt offers the tab's own title back.
+    h.do("client.tab.rename")
+    h.until("the rename prompt to offer the default title",
+            lambda: h.state()["palette_rows"] == ["Restore Default Title"])
+    h.type("res")
+    h.until("typed text to hide that row, so a name can't choose it by chance",
+            lambda: h.state()["palette_rows"] == [])
+    h.key("BackSpace", "BackSpace", "BackSpace")
+    h.until("the row to come back", lambda: h.state()["palette_rows"] == ["Restore Default Title"])
+    h.key("Return")
+    h.until("the tab to get its default title back",
+            lambda: all(w["label"].startswith("Window ") for w in h.inspect(session_id)["windows"]))
 
     h.key("ctrl+shift+p")
     h.until("the palette to open", lambda: h.state()["palette_open"])
@@ -643,7 +676,350 @@ def test_prompts(h):
     ask("ask fruit")
     h.key("Escape")
     h.until("closing the question to cancel it", lambda: h.inspect(session_id)["label"] == "pick-cancelled")
+
+    # A list that takes several: Return ticks a row, Ctrl+Return sends them.
+    ask("ask many")
+    state = h.state()
+    if state["palette_rows"] != ["a.txt", "b-file", "c.txt"] or state["palette_checked"] != ["a.txt"]:
+        raise Failure(f"the list did not open with its first row ticked: {state['palette_rows']} {state['palette_checked']}")
+    if not state["palette_footer"].startswith("Stage (1)"):
+        raise Failure(f"the footer does not count the ticked rows: {state['palette_footer']!r}")
+    h.key("Return")
+    h.until("Return to untick the first row", lambda: h.state()["palette_checked"] == [])
+    h.key("Down", "Return", "Down", "Return")
+    h.until("Return to tick two more rows", lambda: h.state()["palette_checked"] == ["b-file", "c.txt"])
+    h.shot("prompt-multiple")
+    h.key("ctrl+Return")
+    h.until("the ticked items to reach the script",
+            lambda: h.inspect(session_id)["label"] == "many:b.txt,c.txt")
+
+    ask("ask many")
+    h.key("Escape")
+    h.until("closing the list to cancel it", lambda: h.inspect(session_id)["label"] == "many-cancelled")
     h.until("the keyboard to return to the terminal", lambda: h.pane(block_id)["has_keyboard_focus"])
+
+
+def test_key_hints(h):
+    """The keys that can follow the first key of a sequence show, and a key can ask for them."""
+    session_id, block_id = h.fresh_session("hints")
+    h.key("ctrl+b")
+    h.until("the keys that can follow Ctrl+B", lambda: sorted(h.state()["key_hints"]) == ["C New Tab", "N Show Next Tab"])
+    h.shot("key-hints")
+    h.key("Escape")
+    state = h.state()
+    expect(state["key_hints"] == [] and state["pending_keys"] == 0, "Escape did not end the sequence and its hints")
+
+    # With the setting off, the hints come only when a key asks for them.
+    h.do("client.setting.terminal.keyboard.sequence_hints", {"value": False})
+    h.until("the setting to turn off",
+            lambda: h.state()["settings"]["terminal.keyboard.sequence_hints"] == "Off")
+    h.key("ctrl+b")
+    h.until("the sequence to start", lambda: h.state()["pending_keys"] == 1)
+    expect(h.state()["key_hints"] == [], "hints showed with the setting off")
+    h.key("shift+slash")
+    h.until("the key that asks for hints to show them", lambda: len(h.state()["key_hints"]) == 2)
+    expect(h.state()["pending_keys"] == 1, "asking for hints ended the sequence")
+    h.key("c")
+    h.until("the sequence to go on after its hints", lambda: h.tabs(session_id)[0] == 2)
+    expect(h.state()["key_hints"] == [], "the hints stayed after the sequence ended")
+    h.do("client.setting.terminal.keyboard.sequence_hints", {"value": True})
+
+    # From the palette, the action lists every sequence.
+    h.do("client.key_hints.show")
+    h.until("every sequence to be listed", lambda: "Ctrl+B C New Tab" in h.state()["key_hints"])
+    h.key("shift")
+    h.type("x")
+    h.until("the next key to take the hints away", lambda: h.state()["key_hints"] == [])
+
+
+def test_setting_actions(h):
+    """The client.setting actions change settings as Rex for Mac's do."""
+    h.fresh_session("setting-actions")
+
+    def value(name):
+        return h.state()["settings"][name]
+
+    def setting(name, args=None):
+        h.do("client.setting." + name, args)
+
+    # A switch: no value toggles it.
+    setting("terminal.selection.copy_on_select")
+    h.until("the switch to turn on", lambda: value("terminal.selection.copy_on_select") == "On")
+    setting("terminal.selection.copy_on_select", {"value": False})
+    h.until("the switch to turn off", lambda: value("terminal.selection.copy_on_select") == "Off")
+
+    # A choice: a value selects it, and no value moves to the next.
+    setting("interface.appearance.scheme", {"value": "light"})
+    h.until("the light appearance", lambda: not h.state()["dark"])
+    setting("interface.appearance.scheme")
+    h.until("the next choice, the dark appearance", lambda: h.state()["dark"])
+    expect(value("interface.appearance.scheme") == "Dark", "the choice did not move to Dark")
+
+    # A number: steps, a value held to its range, and a reset.
+    setting("interface.pane_padding.horizontal", {"increase": 4})
+    h.until("more padding", lambda: h.state()["panes"][0]["padding"][0] == 14)
+    setting("interface.pane_padding.horizontal", {"value": 500})
+    h.until("the padding to stop at its most", lambda: h.state()["panes"][0]["padding"][0] == 40)
+    setting("interface.pane_padding.horizontal", {"reset": True})
+    h.until("the padding's default", lambda: h.state()["panes"][0]["padding"][0] == 10)
+
+    # Text.
+    setting("themes.dark.palette", {"value": "Nord"})
+    h.until("the theme by name", lambda: h.state()["theme"] == "Nord")
+    setting("themes.dark.palette", {"value": "No Such Theme"})
+    h.until("a toast for a theme that doesn't exist", lambda: "No Such Theme" in h.state()["last_toast"])
+    expect(h.state()["theme"] == "Nord", "a theme that doesn't exist was taken")
+    setting("interface.appearance.scheme", {"value": "sepia"})
+    h.until("a toast for a value that isn't a choice", lambda: "one of auto, light, dark" in h.state()["last_toast"])
+
+    # The settings are kept in the file.
+    with open(os.path.join(h.dir, "config", "rex-gnome", "settings.ini")) as file:
+        saved = file.read()
+    expect("theme-dark=Nord" in saved, f"the theme was not saved:\n{saved}")
+
+    # Another client can change one too, and gets the new value back.
+    clients = h.rexj("client", "ls")["clients"]
+    client = next(c for c in reversed(clients) if c["info"].get("name", "").startswith("Rex for GNOME"))
+    reply = h.rex("-C", client["client_id"], "do", "client.setting.interface.tabs.count", "value=1")
+    expect("1" in reply, f"the action did not answer with the new value: {reply!r}")
+    h.until("the setting another client changed", lambda: value("interface.tabs.count") == "1")
+
+    setting("themes.dark.palette", {"value": "Primer Dark"})
+    setting("interface.appearance.scheme", {"value": "auto"})
+    setting("interface.tabs.count", {"reset": True})
+
+
+def test_interface_settings(h):
+    """The toolbar goes where the settings say, hides, and panes change their look."""
+    session_id, block_id = h.fresh_session("interface")
+
+    def setting(name, args=None):
+        h.do("client.setting." + name, args)
+
+    def toolbar():
+        return h.state()["toolbar"]
+
+    try:
+        # The toolbar below the panes, then tabs in a sidebar on each side.
+        top = toolbar()["bounds"][1]
+        pane_top = h.pane(block_id)["bounds"][1]
+        setting("interface.toolbar.layout", {"value": "below"})
+        h.until("the toolbar to go below the panes", lambda: toolbar()["below"] and toolbar()["bounds"][1] > top + 200)
+        h.until("the pane to move up", lambda: h.pane(block_id)["bounds"][1] < pane_top - 20)
+        h.shot("toolbar-below")
+        setting("interface.toolbar.layout", {"value": "right"})
+        h.until("the sidebar on the right",
+                lambda: h.state()["sidebar"] and h.state()["sidebar_side"] == "right" and not toolbar()["below"])
+        setting("interface.toolbar.layout", {"value": "left"})
+        h.until("the sidebar on the left", lambda: h.state()["sidebar"] and h.state()["sidebar_side"] == "left")
+        h.do("client.tab_style.toggle")
+        h.until("Toggle Tab Layout to put the tabs above", lambda: not h.state()["sidebar"])
+        expect(h.state()["settings"]["interface.toolbar.layout"] == "Above", "the layout setting did not follow")
+
+        # A hidden toolbar shows for a moment when asked.
+        setting("interface.toolbar.auto_hide_toolbar", {"value": "hidden"})
+        h.until("the toolbar to hide", lambda: not toolbar()["shown"])
+        h.do("client.toolbar.reveal")
+        h.until("Reveal Toolbar to show it", lambda: toolbar()["shown"])
+        h.until("the toolbar to hide again", lambda: not toolbar()["shown"], timeout=6)
+        # One that shows on hover comes when the pointer reaches the top.
+        setting("interface.toolbar.auto_hide_toolbar", {"value": "on_hover"})
+        pane = h.pane(block_id)
+        left = pane["bounds"][0] + 200
+        h.xdo("mousemove", str(int(left)), str(int(pane["bounds"][1] + 200)))
+        h.until("the toolbar to stay hidden away from the edge", lambda: not toolbar()["shown"])
+        window_top = h.state()["surface_offset"][1]
+        h.xdo("mousemove", str(int(left)), str(int(window_top + 2)))
+        h.until("the toolbar to show at the window's top edge", lambda: toolbar()["shown"])
+        h.xdo("mousemove", str(int(left)), str(int(window_top + 300)))
+        h.until("the toolbar to hide when the pointer leaves", lambda: not toolbar()["shown"])
+        setting("interface.toolbar.auto_hide_toolbar", {"value": "always_show"})
+        h.until("the toolbar to stay", lambda: toolbar()["shown"])
+
+        # Compact panes have no space between them.
+        h.key("ctrl+shift+o")
+        h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+        gap = h.state()["pane_gap"]
+        setting("interface.panes.density", {"value": "compact"})
+        h.until("compact panes to close the gap", lambda: h.state()["pane_gap"] == 1 and gap > 1)
+        setting("interface.active_panes.active_border", {"value": True})
+        setting("interface.active_panes.active_border_color", {"value": "green"})
+        h.shot("compact-panes")
+        setting("interface.panes.density", {"value": "comfortable"})
+        h.until("comfortable panes", lambda: h.state()["pane_gap"] == gap)
+        h.shot("active-border")
+
+        # Pane headers that show on hover lie over the terminal, so it keeps its size.
+        first = h.pane(block_id)
+        setting("interface.panes.headers", {"value": "hidden"})
+        hidden = h.until("the headers to hide", lambda: (p := h.pane(block_id)) and not p["header"] and p)
+        expect(hidden["bounds"][3] > first["bounds"][3], "the terminal did not take the header's room")
+        h.do("client.pane_header.reveal")
+        shown = h.until("Reveal Pane Headers to show them", lambda: (p := h.pane(block_id)) and p["header"] and p)
+        expect(shown["bounds"][3] == hidden["bounds"][3], "a revealed header changed the terminal's size")
+        h.until("the headers to hide again", lambda: not h.pane(block_id)["header"], timeout=6)
+        setting("interface.panes.headers", {"value": "on_hover"})
+        h.xdo("mousemove", str(int(hidden["bounds"][0] + 60)), str(int(hidden["bounds"][1] + 120)))
+        h.until("the header under the pointer to show", lambda: h.pane(block_id)["header"])
+
+        # Tabs that fill the toolbar are wider.
+        narrow = h.state()["tab_bounds"][0][2]
+        setting("interface.tab_behavior.fill", {"value": True})
+        h.until("the tab to fill the toolbar", lambda: h.state()["tab_bounds"][0][2] > narrow * 2)
+    finally:
+        for name in ("interface.toolbar.layout", "interface.toolbar.auto_hide_toolbar", "interface.panes.density",
+                     "interface.panes.headers", "interface.active_panes.active_border_color"):
+            setting(name, {"value": {"interface.toolbar.layout": "above",
+                                     "interface.toolbar.auto_hide_toolbar": "always_show",
+                                     "interface.panes.density": "comfortable",
+                                     "interface.panes.headers": "always_show",
+                                     "interface.active_panes.active_border_color": "accent"}[name]})
+        setting("interface.active_panes.active_border", {"value": False})
+        setting("interface.tab_behavior.fill", {"value": False})
+
+
+def test_behavior_settings(h):
+    """Settings that change what the app does: focus, balance, titles, links, folders, and its label."""
+    session_id, block_id = h.fresh_session("behavior")
+
+    def setting(name, args=None):
+        h.do("client.setting." + name, args)
+
+    def focused():
+        return h.inspect(session_id)["windows"][0]["focused_block_id"]
+
+    try:
+        # The server's complaint about a binding to an action that doesn't exist is kept to show.
+        problems = h.state()["hosts"][0]["keymap_problems"]
+        expect(any("no_such_action_anywhere" in problem for problem in problems),
+               f"the key binding problem was not kept: {problems}")
+
+        # The pointer gives a pane the focus without a click.
+        h.key("ctrl+shift+o")
+        h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+        second = focused()
+        setting("interface.splits_focus.focus_follows_mouse", {"value": True})
+        first_pane = h.until("the first pane on screen", lambda: (p := h.pane(block_id)) and p["bounds"] and p)
+        h.xdo("mousemove", str(int(first_pane["bounds"][0] + 80)), str(int(first_pane["bounds"][1] + 80)))
+        h.until("the pane under the pointer to take the focus", lambda: focused() == block_id)
+        second_pane = h.pane(second)
+        h.xdo("mousemove", str(int(second_pane["bounds"][0] + 80)), str(int(second_pane["bounds"][1] + 80)))
+        h.until("the other pane to take the focus", lambda: focused() == second)
+        setting("interface.splits_focus.focus_follows_mouse", {"value": False})
+
+        # A tab's panes are made even when one opens.
+        def widths():
+            return sorted(round(p["bounds"][2]) for p in h.state()["panes"] if p["on_screen"])
+        setting("interface.splits_focus.autobalance", {"value": True})
+        h.key("ctrl+shift+o")
+        h.until("a third pane", lambda: len(h.blocks(session_id)[0]) == 3)
+        h.until("three even panes", lambda: len(w := widths()) == 3 and w[2] - w[0] <= 12, timeout=10)
+        setting("interface.splits_focus.autobalance", {"value": False})
+        h.do("pane.close_others")
+        h.until("one pane again", lambda: len(h.blocks(session_id)[0]) == 1)
+
+        # A title that a program sets names the tab, unless generated titles are preferred.
+        tab = lambda: next(t for host in h.state()["hosts"] for sess in host["sessions"]
+                           if sess["session_id"] == session_id for t in sess["tabs"])
+        keeper = h.blocks(session_id)[0][0]
+        h.click(*h.cell(h.pane(keeper), 30, 10))
+        h.until("the pane to take the keyboard", lambda: h.pane(keeper)["has_keyboard_focus"])
+        h.enter(r"""printf '\e]2;my-own-title\e\\'""")
+        generated = tab()["title"]
+        expect("my-own-title" not in generated, f"the tab took the program's title: {generated}")
+        setting("terminal.titles.prefer_generated", {"value": False})
+        h.until("the tab to take the program's title", lambda: tab()["title"] == "my-own-title")
+        setting("terminal.titles.prefer_generated", {"value": True})
+        h.until("the generated title again", lambda: tab()["title"] == generated)
+
+        # A link that opens another app follows the setting.
+        setting("terminal.links.custom_schemes", {"value": "never"})
+        h.do("client.url.open", {"url": "ssh://example.invalid"})
+        h.until("a refusal for a link that opens an app", lambda: "don’t open" in h.state()["last_toast"])
+        expect(h.state()["opened_links"] == [], "a link opened with the setting at never")
+        setting("terminal.links.custom_schemes", {"value": "ask"})
+        h.do("client.url.open", {"url": "ssh://example.invalid"})
+        h.until("a question before opening", lambda: h.state()["dialog_open"])
+        # The dialog takes the keyboard once it has opened.
+        time.sleep(0.5)
+        h.key("Escape")
+        h.until("the question to close", lambda: not h.state()["dialog_open"])
+        expect(h.state()["opened_links"] == [], "a link opened after the question was cancelled")
+        setting("terminal.links.custom_schemes", {"value": "always"})
+        h.do("client.url.open", {"url": "ssh://example.invalid"})
+        h.do("client.url.open", {"url": "https://example.invalid/page"})
+        h.until("both links to open", lambda: h.state()["opened_links"] ==
+                ["ssh://example.invalid", "https://example.invalid/page"])
+        setting("terminal.links.custom_schemes", {"value": "ask"})
+
+        # New sessions start in the default folder.
+        setting("terminal.new_sessions.default_folder", {"value": h.dir})
+        before = {sess["session_id"] for sess in h.rexj("ls")["sessions"]}
+        h.do("session.new")
+        made = h.until("a new session", lambda: next(
+            (sess["session_id"] for sess in h.rexj("ls")["sessions"] if sess["session_id"] not in before), None))
+        new_block = h.until("the new session's pane", lambda: (b := h.blocks(made)[0]) and b[0])
+        pane = h.until("the new session on screen",
+                       lambda: (p := h.pane(new_block)) and p["on_screen"] and p["bounds"] and p)
+        h.click(*h.cell(pane, 30, 10))
+        h.until("the new pane to take the keyboard", lambda: h.pane(new_block)["has_keyboard_focus"])
+        h.enter("pwd")
+        h.until("the new session to start in the folder", lambda: h.dir in h.capture(made, new_block), timeout=10)
+        setting("terminal.new_sessions.default_folder", {"value": ""})
+        h.rex("session", "kill", made, check=False)
+
+        # Ctrl+K in a list deletes to the end of the line when Vim motions are off.
+        h.key("ctrl+shift+p")
+        h.until("the palette", lambda: h.state()["palette_open"])
+        h.type("new tab")
+        first = h.state()["palette_rows"]
+        h.do("client.list.next")
+        h.key("Home", "Right", "Right", "Right")
+        h.key("ctrl+k")
+        expect(h.state()["palette_query"] == "new tab", "Ctrl+K changed the text with Vim motions on")
+        h.key("Escape")
+    finally:
+        for name in ("interface.splits_focus.focus_follows_mouse", "interface.splits_focus.autobalance"):
+            setting(name, {"value": False})
+        setting("terminal.titles.prefer_generated", {"value": True})
+        setting("terminal.links.custom_schemes", {"value": "ask"})
+        setting("terminal.new_sessions.default_folder", {"value": ""})
+
+
+def test_tabs_to_windows(h):
+    """A tab moves to a window of its own, a closed tab comes back, and a pane says when its program ended."""
+    session_id, block_id = h.fresh_session("to-window")
+    h.key("ctrl+shift+t")
+    h.until("a second tab", lambda: h.tabs(session_id)[0] == 2)
+
+    # Undo Close brings a closed tab back.
+    h.key("ctrl+shift+w")
+    h.until("the tab to close", lambda: h.tabs(session_id)[0] == 1)
+    h.key("ctrl+shift+z")
+    h.until("Undo Close to bring the tab back", lambda: h.tabs(session_id)[0] == 2)
+
+    # The tab goes to a session of its own, in a new window.
+    sessions = {sess["session_id"] for sess in h.rexj("ls")["sessions"]}
+    h.do("client.tab.move_to_new_window")
+    h.until("the tab to leave its session", lambda: h.tabs(session_id)[0] == 1)
+    made = h.until("a session for the tab", lambda: next(
+        (sess["session_id"] for sess in h.rexj("ls")["sessions"] if sess["session_id"] not in sessions), None))
+    expect(h.tabs(made)[0] == 1, "the new session does not hold the tab")
+    h.until("a second window", lambda: h.state()["windows"] == 2)
+    h.until("the new window to show the tab's session",
+            lambda: (h.state()["selection"] or {}).get("session_id") == made, timeout=10)
+    h.do("client.window.close")
+    h.until("the second window to close", lambda: h.state()["windows"] == 1)
+    h.focus_window()
+    h.rex("session", "kill", made, check=False)
+
+    # A program that fails at once leaves its pane open, and the pane says so.
+    h.rex("new", "exits", "--", "sh", "-c", "exit 3")
+    h.action("select-session", "exits")
+    h.until("the pane to say its program ended",
+            lambda: any(p["exited"] == "Exited with 3" for p in h.state()["panes"] if p["on_screen"]), timeout=10)
+    h.shot("exited")
+    h.rex("session", "kill", h.session_id("exits"), check=False)
 
 
 def test_selection(h):
@@ -818,8 +1194,10 @@ def test_program_copy(h):
     path = os.path.join(h.dir, "config", "rex-gnome", "settings.ini")
     with open(path) as file:
         text = file.read()
+    # The file may hold the key already, and the last one read wins.
+    lines = [line for line in text.splitlines() if not line.startswith("clipboard-write=")]
     with open(path, "w") as file:
-        file.write(text.replace("[general]", "[general]\nclipboard-write=false", 1))
+        file.write("\n".join(lines).replace("[general]", "[general]\nclipboard-write=false", 1) + "\n")
     h.start_app()
     h.action("select-session", "osc52")
     pane = h.until("the pane", lambda: (p := h.pane(block_id)) and p["bounds"] and p)
@@ -1248,6 +1626,200 @@ def test_sidebar_and_hosts(h):
     h.until("the session to show again", lambda: h.pane(block_id)["on_screen"])
 
 
+def test_terminal_settings(h):
+    """The settings that change how a terminal draws: spacing, line height, font size, and the rest."""
+    session_id, block_id = h.fresh_session("terminal-settings")
+
+    def setting(name, args=None):
+        h.do("client.setting." + name, args)
+
+    pane = h.pane(block_id)
+    restore = []
+    try:
+        # Space between characters makes each cell wider, and the grid narrower.
+        setting("terminal.advanced_fonts.character_spacing", {"value": "2px"})
+        restore.append(("terminal.advanced_fonts.character_spacing", {"value": ""}))
+        wider = h.until("wider cells", lambda: (p := h.pane(block_id)) and
+                        abs(p["cell_width"] - pane["cell_width"] - 2) < 0.01 and p)
+        h.until("fewer columns to fit", lambda: h.pane(block_id)["columns"] < pane["columns"])
+        setting("terminal.advanced_fonts.character_spacing", {"value": "10%"})
+        h.until("cells a tenth wider",
+                lambda: abs(h.pane(block_id)["cell_width"] - pane["cell_width"] * 1.1) < 0.01)
+        setting("terminal.advanced_fonts.character_spacing", {"value": ""})
+        h.until("the cells' own width again", lambda: h.pane(block_id)["cell_width"] == pane["cell_width"])
+
+        setting("terminal.typography.line_height", {"value": 1.6})
+        restore.append(("terminal.typography.line_height", {"reset": True}))
+        h.until("taller rows", lambda: h.pane(block_id)["cell_height"] > pane["cell_height"])
+        setting("terminal.typography.line_height", {"reset": True})
+        h.until("the rows' height again", lambda: h.pane(block_id)["cell_height"] == pane["cell_height"])
+
+        size = float(h.state()["settings"]["terminal.typography.size"])
+        setting("terminal.typography.size", {"increase": 3})
+        restore.append(("terminal.typography.size", {"value": size}))
+        h.until("a larger font", lambda: h.pane(block_id)["cell_width"] > pane["cell_width"])
+        expect(float(h.state()["settings"]["terminal.typography.size"]) == size + 3, "the font size did not go up by 3")
+        setting("terminal.typography.size", {"value": size})
+        h.until("the font's size again", lambda: h.pane(block_id)["cell_width"] == pane["cell_width"])
+
+        # The rest change only colors and shapes. The terminal keeps working with each.
+        for name, value, back in (
+                ("terminal.advanced_fonts.ligatures", False, True),
+                ("terminal.advanced_fonts.bold_italic", "neither", "both"),
+                ("terminal.advanced_fonts.smoothing", False, True),
+                ("terminal.advanced_fonts.fallback_fonts", "DejaVu Sans Mono, Noto Color Emoji", ""),
+                ("terminal.colors.contrast", True, False),
+                ("terminal.colors.palette", True, False),
+                ("terminal.colors.bold_bright", "always", "off"),
+                ("terminal.selection.foreground", "cell_background", "theme"),
+                ("terminal.selection.background", "cell_foreground", "theme"),
+                ("interface.pane_padding.color", "always", "off"),
+                ("terminal.cursor.style", "underline", "block"),
+                ("terminal.cursor.blink", "fast", "normal"),
+                ("terminal.cursor.force", True, False)):
+            setting(name, {"value": value})
+            restore.append((name, {"value": back}))
+        h.enter(r"clear; printf '\e[1;31mbold-red\e[0m \e[38;2;20;20;20mdim\e[0m \e[41m  \e[0m -> != plain\n'")
+        h.until("the terminal to draw with every setting changed",
+                lambda: h.text(block_id).startswith("bold-red dim    -> != plain"))
+        h.shot("terminal-settings")
+        expect(h.pane(block_id)["cell_width"] == pane["cell_width"], "a color setting changed the size of the cells")
+    finally:
+        for name, args in reversed(restore):
+            setting(name, args)
+
+
+def test_menus_and_sidebar(h):
+    """Right clicks open menus, the sidebar filters hosts and shows Activity, and a session drags to a new place."""
+    session_id, block_id = h.fresh_session("menus")
+
+    def menu():
+        return h.state()["menu"]
+
+    def right_click(x, y):
+        h.click(x, y, button=3)
+        return h.until("a menu to open", lambda: menu())
+
+    def choose(rows, label):
+        """Runs a row of the open menu. A menu is a window of its own, which keys sent to the display don't reach."""
+        expect(label in rows, f"the menu has no row {label}")
+        h.action("menu-activate", label)
+        h.until("the menu to close", lambda: menu() == [])
+
+    def rows():
+        return [row["text"] for row in h.state()["sidebar_rows"]]
+
+    def row(text):
+        return next(row for row in h.state()["sidebar_rows"] if row["text"] == text)
+
+    try:
+        # A tab's menu.
+        x, y, width, height = h.state()["tab_bounds"][0]
+        labels = right_click(x + width / 3, y + height / 2)
+        expect("Rename Tab…" in labels and "Close Other Tabs" in labels, f"the tab's menu lacks rows: {labels}")
+        h.shot("tab-menu")
+        choose(labels, "Rename Tab…")
+        h.until("Rename Tab to ask for a name", lambda: h.state()["palette_open"])
+        h.key("Escape")
+        h.until("the question to close", lambda: not h.state()["palette_open"])
+
+        # A terminal's menu, on a link.
+        pane = h.pane(block_id)
+        h.click(*h.cell(pane, 30, 10))
+        h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+        h.enter("clear; echo https://example.invalid/from-menu")
+        h.until("the link on screen", lambda: h.text(block_id).startswith("https://example.invalid/from-menu"))
+        labels = right_click(*h.cell(pane, 6, 0))
+        expect(labels[:2] == ["Paste", "Select All"] and "Open Link" in labels and "Copy" not in labels,
+               f"the terminal's menu is not as expected: {labels}")
+        choose(labels, "Open Link")
+        h.until("the menu to open the link",
+                lambda: "https://example.invalid/from-menu" in h.state()["opened_links"])
+        # Away from a link, it has no rows for one.
+        labels = right_click(*h.cell(pane, 30, 12))
+        expect("Open Link" not in labels, "the menu offers a link where there is none")
+        h.key("Escape")
+        h.until("Escape to close the menu", lambda: menu() == [])
+
+        # A pane header's menu.
+        labels = right_click(pane["bounds"][0] + 120, pane["bounds"][1] - 18)
+        expect(labels[0] == "Split Right" and "Close Other Panes" in labels, f"the pane's menu lacks rows: {labels}")
+        choose(labels, "Split Right")
+        h.until("the menu to split the pane", lambda: len(h.blocks(session_id)[0]) == 2)
+
+        # The sidebar lists hosts, sessions, and tabs, and hides hosts on request.
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar", lambda: "menus" in rows())
+        expect(rows()[0] == "This Computer", f"the sidebar does not start with the host: {rows()}")
+        h.do("client.sidebar.host_filter", {"host": "This Computer", "shown": False})
+        h.until("no host to be selected", lambda: rows() == ["No hosts are selected"])
+        h.do("client.sidebar.host_filter", {"host": "This Computer", "shown": True})
+        h.until("the host to show again", lambda: "menus" in rows())
+
+        # Activity takes the place of the list while the sidebar is open.
+        h.do("client.sidebar.activity.toggle")
+        h.until("Activity in the sidebar",
+                lambda: h.state()["sidebar_activity"] and rows()[0] == "Activity"
+                and "No processes are reporting activity" in rows())
+        expect(not h.state()["palette_open"], "Activity also opened over the window")
+        h.do("client.sidebar.activity.toggle")
+        h.until("the list of sessions again", lambda: "menus" in rows())
+
+        # A session's menu, and dragging a session above another.
+        h.rex("new", "menus-second", "--", *SHELL)
+        h.until("the second session in the sidebar", lambda: "menus-second" in rows())
+        order = lambda: [sess["label"] for sess in h.rexj("ls")["sessions"] if sess["label"].startswith("menus")]
+        expect(order() == ["menus", "menus-second"], f"the sessions are not in the order they were made: {order()}")
+        # Other tests' sessions may fill the sidebar, so show only these two.
+        h.do("client.sidebar.filter.focus")
+        h.type("menus")
+        h.until("the filter to take the text", lambda: h.state()["sidebar_filter"] == "menus")
+        # The host, the two sessions, and their tabs: three in the first, one in the second.
+        h.until("only the two sessions and their tabs",
+                lambda: len(rows()) <= 7 and [text for text in rows() if text.startswith("menus")]
+                == ["menus", "menus-second"])
+        time.sleep(0.2)
+        source, target = row("menus-second")["bounds"], row("menus")["bounds"]
+        start = (source[0] + 40, source[1] + source[3] / 2)
+        end_y = target[1] + target[3] / 4
+        h.xdo("mousemove", str(int(start[0])), str(int(start[1])), "mousedown", "1")
+        for step in range(1, 9):
+            h.xdo("mousemove", str(int(start[0])), str(int(start[1] + (end_y - start[1]) * step / 8)))
+            time.sleep(0.03)
+        time.sleep(0.2)
+        h.xdo("mouseup", "1")
+        h.until("the dragged session to go first", lambda: order() == ["menus-second", "menus"])
+        h.shot("sidebar")
+
+        # The rows have moved, so read where the session is now.
+        h.until("the sidebar to show the new order",
+                lambda: [text for text in rows() if text.startswith("menus")] == ["menus-second", "menus"])
+        time.sleep(0.2)
+        bounds = row("menus")["bounds"]
+        labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
+        expect(labels[:2] == ["New Tab", "Rename Session…"], f"the session's menu is not as expected: {labels}")
+        tabs = h.tabs(session_id)[0]
+        choose(labels, "New Tab")
+        h.until("the menu to open a tab in the session", lambda: h.tabs(session_id)[0] == tabs + 1)
+        h.do("client.sidebar.filter.focus")
+        h.key("Escape")
+        h.until("the filter to clear", lambda: h.state()["sidebar_filter"] == "")
+    finally:
+        if h.state()["menu"]:
+            h.key("Escape")
+        if h.state()["sidebar_activity"]:
+            h.do("client.sidebar.activity.toggle")
+        h.do("client.sidebar.host_filter", {"host": "This Computer", "shown": True})
+        if h.state()["sidebar"]:
+            if h.state()["sidebar_filter"]:
+                h.do("client.sidebar.filter.focus")
+                h.key("Escape")
+            h.do("client.sidebar.toggle")
+        for sess in h.rexj("ls")["sessions"]:
+            if sess["label"] == "menus-second":
+                h.rex("session", "kill", sess["session_id"], check=False)
+
+
 def test_askpass(h):
     """Asks for an SSH passphrase in a dialog, as ssh's askpass program."""
     env = h.app_env(REX_GNOME_ASKPASS="1")
@@ -1326,6 +1898,28 @@ def test_themes_and_settings(h):
     h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
     h.until("the keyboard to return to the terminal", lambda: h.pane(block_id)["has_keyboard_focus"])
 
+    # Each section opens, and a setting changed in the dialog takes effect.
+    for section in ("server", "general", "hosts", "interface", "themes", "terminal", "shortcuts",
+                    "integrations", "notifications"):
+        h.do("client.settings", {"section": section})
+        h.until(f"Settings to open on {section}", lambda: h.state()["dialog_open"])
+        time.sleep(0.5)
+        h.shot(f"settings-{section}")
+        h.key("Escape")
+        h.until(f"the {section} section to close", lambda: not h.state()["dialog_open"])
+    # The search field finds a setting by its name, and Escape first empties the field.
+    h.do("client.settings", {"section": "general"})
+    h.until("Settings to open", lambda: h.state()["dialog_open"])
+    time.sleep(0.5)
+    h.type("ligat")
+    time.sleep(0.4)
+    h.shot("settings-search")
+    h.key("Escape")
+    time.sleep(0.3)
+    expect(h.state()["dialog_open"], "Escape closed Settings while its search field had text")
+    h.key("Escape")
+    h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
+
 
 def test_activity(h):
     """A program's status shows on its tab and in Activity."""
@@ -1343,6 +1937,47 @@ def test_activity(h):
     h.key("Escape")
     h.until("the status to clear when the program ends",
             lambda: not h.state()["attention"], timeout=10)
+
+    def tab():
+        return next(t for host in h.state()["hosts"] for s in host["sessions"]
+                    if s["session_id"] == session_id for t in s["tabs"])
+
+    # The tab keeps what a blocked program waits for, and says why.
+    expect(tab()["status"] is None, "the tab kept the status of a program that ended")
+    h.enter(rf"""bash -c 'printf "\e]7501;state=blocked:kind=auth:app=demo:msg={message}\e\\\\"; sleep 2'""")
+    h.until("the tab to say what the program waits for",
+            lambda: tab()["status_kind"] == "auth" and tab()["message"] == "Apply 3 changes?")
+    h.until("the blocked program to end", lambda: tab()["status"] is None, timeout=10)
+
+    # A program at work can say how far along it is. A second tab takes the
+    # focus, so that the first shows its mark as a tab in the background.
+    h.enter(r"""bash -c 'printf "\e]7501;state=working:app=demo:progress=40\e\\\\"; sleep 5'""")
+    h.until("the tab to show how far along the work is", lambda: tab()["progress"] == 40)
+    h.key("ctrl+shift+t")
+    h.until("a second tab", lambda: h.tabs(session_id)[0] == 2)
+    h.shot("activity-progress")
+
+    # Tabs stop showing a status when the settings say so.
+    h.do("client.setting.notifications.activity.status_working", {"tabs": False})
+    h.until("the tab to stop showing work", lambda: tab()["status"] is None)
+    h.do("client.setting.notifications.activity.status_working", {"tabs": True})
+    h.until("the tab to show work again", lambda: tab()["status"] == "working")
+    h.do("client.setting.notifications.activity.tab_activity", {"value": False})
+    h.until("no tab to show activity", lambda: tab()["status"] is None)
+    h.do("client.setting.notifications.activity.tab_activity", {"value": True})
+
+    # A status change plays a sound when sounds are on.
+    h.do("client.setting.notifications.activity.sounds", {"value": True})
+    h.key("ctrl+shift+w")
+    h.until("the second tab to close", lambda: h.tabs(session_id)[0] == 1)
+    h.until("the program at work to end", lambda: tab()["status"] is None, timeout=10)
+    done = base64.b64encode(b"All done").decode()
+    h.enter(rf"""printf '\e]7501;state=done:app=demo:msg={done}\e\\'""")
+    h.until("the tab to show the work is done", lambda: tab()["status"] == "done")
+    h.until("the sound for finished work", lambda: "complete" in h.state()["sounds"])
+    h.do("client.setting.notifications.activity.sounds", {"value": False})
+    h.enter(r"""printf '\e]7501;state=clear\e\\'""")
+    h.until("the status to clear", lambda: tab()["status"] is None)
 
 
 def test_remote_control(h):
@@ -1454,6 +2089,68 @@ SetEnv REX_SERVER=unix://{remote} PATH={os.path.dirname(REX)}:/usr/bin:/bin
     h.until("the app to drop the removed host", lambda: all(host["local"] for host in h.state()["hosts"]))
     h.stop("sshd")
     h.stop("remote-server")
+
+
+def test_network_hosts(h):
+    """A bare host name finds the server's address, and the app keeps hosts when this machine has no server."""
+    remote = os.path.join(h.dir, "net.sock")
+    port = 21000 + os.getpid() % 20000
+    h.spawn("net-server", [REX, "server", "run", "--listen", f"unix://{remote}",
+                           "--state-dir", os.path.join(h.dir, "net-state"),
+                           "--extra-listen", f"http://127.0.0.1:{port}", "--allow-anonymous",
+                           "--log-level", "warn"])
+    h.until("the network server to listen", lambda: os.path.exists(remote)
+            and h.rex("whoami", "--json", socket=remote, check=False) is not None)
+    h.rex("new", "over-http", "--", *SHELL, socket=remote)
+
+    def remote_host():
+        return next((host for host in h.state()["hosts"] if not host["local"]), None)
+
+    def reaches_the_session():
+        host = remote_host()
+        return host and host["state"] == "connected" and any(s["label"] == "over-http" for s in host["sessions"])
+
+    def add(address):
+        h.do("client.host.add")
+        h.until("the address prompt", lambda: h.state()["palette_open"])
+        h.type(address)
+        h.key("Return")
+
+    # A name with no scheme tries HTTPS first, which this server doesn't
+    # speak, and then HTTP.
+    bare = f"127.0.0.1:{port}"
+    add(bare)
+    h.until("the host to be in the server's list",
+            lambda: any(bare in host["endpoints"] for host in h.api("hosts.list")["hosts"]))
+    h.until("the app to find the server over plain HTTP", reaches_the_session, timeout=30)
+    host_id = next(host["id"] for host in h.api("hosts.list")["hosts"] if bare in host["endpoints"])
+    h.api("hosts.remove", {"id": host_id})
+    h.until("the app to drop the removed host", lambda: remote_host() is None)
+
+    # With no server on this machine, the app keeps the host itself.
+    h.stop_app()
+    try:
+        nowhere = f"unix://{os.path.join(h.dir, 'no-server.sock')}"
+        h.start_app(connected=False, REX_SERVER=nowhere)
+        add(f"http://{bare}")
+        h.until("the app to reach a host with no local server", reaches_the_session, timeout=30)
+        saved = os.path.join(h.dir, "config", "rex-gnome", "hosts.json")
+        with open(saved) as file:
+            expect(f"http://{bare}" in file.read(), "the app did not keep the host in its own file")
+
+        h.stop_app()
+        h.start_app(connected=False, REX_SERVER=nowhere)
+        h.until("the kept host to come back when the app starts again", reaches_the_session, timeout=30)
+        h.do("client.host.remove")
+        h.until("the list of hosts to remove", lambda: h.state()["palette_open"])
+        h.key("Return")
+        h.until("the app to drop the host it kept", lambda: remote_host() is None)
+        with open(saved) as file:
+            expect(json.load(file) == [], "the removed host stayed in the app's file")
+    finally:
+        h.stop_app()
+        h.stop("net-server")
+        h.start_app()
 
 
 def test_hidpi(h):
@@ -1622,6 +2319,11 @@ TESTS = [
     ("config-bindings", test_config_bindings),
     ("palette", test_palette),
     ("prompts", test_prompts),
+    ("key-hints", test_key_hints),
+    ("setting-actions", test_setting_actions),
+    ("interface-settings", test_interface_settings),
+    ("behavior-settings", test_behavior_settings),
+    ("tabs-to-windows", test_tabs_to_windows),
     ("selection", test_selection),
     ("mouse-reporting", test_mouse_reporting),
     ("wheel", test_wheel),
@@ -1637,12 +2339,15 @@ TESTS = [
     ("theme-import", test_theme_import),
     ("scrolling", test_scrolling),
     ("sidebar-and-hosts", test_sidebar_and_hosts),
+    ("terminal-settings", test_terminal_settings),
+    ("menus-and-sidebar", test_menus_and_sidebar),
     ("askpass", test_askpass),
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),
+    ("network-hosts", test_network_hosts),
     ("hidpi", test_hidpi),
     ("wayland-keyboard", test_wayland_keyboard),
     ("new-tab-without-session", test_new_tab_without_session),

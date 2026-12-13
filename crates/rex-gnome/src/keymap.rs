@@ -45,6 +45,15 @@ pub enum Lookup {
     Run(Binding),
 }
 
+/// One way to go on from the keys pressed so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// The keys still to press, written for people.
+    pub keys: String,
+    /// What they do.
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Mode {
     /// Whether keys the mode doesn't bind are dropped while it's active.
@@ -223,6 +232,82 @@ impl Keymap {
             .map_or(Lookup::Unbound, result)
     }
 
+    /// What an action is called, with its arguments when it has some.
+    fn title_of(&self, action: &str, args: &Value) -> String {
+        let title = actions::find(action)
+            .map(|found| found.title.to_owned())
+            .or_else(|| {
+                self.server_actions
+                    .iter()
+                    .find(|found| found.name == action && !found.title.is_empty())
+                    .map(|found| found.title.clone())
+            })
+            .unwrap_or_else(|| action.to_owned());
+        let title = title.trim_end_matches('…').to_owned();
+        let values: Vec<String> = args
+            .as_object()
+            .into_iter()
+            .flat_map(|object| object.values())
+            .filter_map(|value| match value {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .collect();
+        if values.is_empty() {
+            title
+        } else {
+            format!("{title}: {}", values.join(", "))
+        }
+    }
+
+    /// The keys that can come next after the keys of an unfinished
+    /// sequence, each with what it does. With no keys pressed, it lists the
+    /// active mode's bindings, or every sequence when no mode is active.
+    pub fn hints(&self, mode: Option<&str>, pressed: &[Spelling]) -> Vec<Hint> {
+        let (exclusive, blocked) = mode
+            .and_then(|mode| self.modes.get(mode))
+            .map_or((false, &[][..]), |mode| (mode.exclusive, &mode.blocked[..]));
+        let mut hints: Vec<Hint> = Vec::new();
+        for binding in &self.bindings {
+            let in_mode = match (&binding.mode, mode) {
+                (Some(bound), Some(active)) => bound == active,
+                (Some(_), None) => continue,
+                (None, Some(_)) if exclusive || blocked.iter().any(|keys| binding.keys.starts_with(keys)) => continue,
+                (None, _) => false,
+            };
+            let longer = binding.keys.len() > pressed.len();
+            // With nothing pressed, a single key outside a mode is an
+            // ordinary shortcut, not something to go on with.
+            let wanted = if pressed.is_empty() {
+                in_mode || binding.keys.len() > 1
+            } else {
+                longer
+            };
+            if !wanted
+                || !longer
+                || !pressed.iter().zip(&binding.keys).all(|(key, bound)| key.matches(bound))
+                || !self.is_available(&binding.action)
+                || binding.action == "client.key_hints.show"
+            {
+                continue;
+            }
+            let keys = binding.keys[pressed.len()..]
+                .iter()
+                .map(|key| keys::display_key(key))
+                .collect::<Vec<_>>()
+                .join(" ");
+            // The binding tried first is the one the keys run.
+            if !hints.iter().any(|hint| hint.keys == keys) {
+                hints.push(Hint {
+                    keys,
+                    title: self.title_of(&binding.action, &binding.args),
+                });
+            }
+        }
+        hints
+    }
+
     /// The keys that run an action, written for people, such as
     /// `Ctrl+Shift+T`. Empty when no key outside a mode runs it.
     pub fn shortcut_for(&self, action: &str, args: &Value) -> String {
@@ -343,6 +428,30 @@ mod tests {
         assert_eq!(action_of(keymap.lookup(Some("strict"), &[key("h")])), "pane.focus.left");
         assert!(keymap.has_mode("move"));
         assert!(!keymap.has_mode("resize"));
+    }
+
+    #[test]
+    fn lists_what_can_follow_a_key() {
+        let keymap = keymap();
+        let hint = |keys: &str, title: &str| Hint {
+            keys: keys.to_owned(),
+            title: title.to_owned(),
+        };
+        assert_eq!(
+            keymap.hints(None, &[key("ctrl+b")]),
+            [hint("C", "New Tab"), hint("X", "Open Dev Layout: 2")]
+        );
+        // With nothing pressed, every sequence.
+        assert_eq!(
+            keymap.hints(None, &[]),
+            [hint("Ctrl+B C", "New Tab"), hint("Ctrl+B X", "Open Dev Layout: 2")]
+        );
+        // In a mode, the mode's keys come first. An exclusive mode has no
+        // others, and a blocked key hides its sequences.
+        assert_eq!(keymap.hints(Some("strict"), &[]), [hint("H", "Focus Pane Left")]);
+        assert_eq!(keymap.hints(Some("move"), &[]), [hint("←", "Focus Pane Left")]);
+        assert_eq!(keymap.hints(Some("move"), &[key("ctrl+b")]), []);
+        assert_eq!(keymap.hints(None, &[key("ctrl+shift+q")]), []);
     }
 
     #[test]

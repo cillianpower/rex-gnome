@@ -5,7 +5,11 @@
 //! tells each server which actions it has, and the server checks the
 //! configuration file's bindings against them.
 
+use std::sync::LazyLock;
+
 use serde_json::{Value, json};
+
+use crate::settings::{self, Kind};
 
 /// One action the app can perform.
 pub struct ActionDef {
@@ -71,6 +75,7 @@ pub const ACTIONS: &[ActionDef] = &[
     hidden("client.host.connect", "Connect Host…", "Hosts", &["host?"]),
     hidden("client.host.disconnect", "Disconnect Host…", "Hosts", &["host?"]),
     action("client.host.forward_port", "Forward Port…", "Hosts"),
+    action("client.host.close_port_forward", "Close Port Forward…", "Hosts"),
     action("client.pair_device", "Pair a Device…", "Hosts"),
     action("client.tab.new", "New Tab", "Tabs"),
     action("client.tab.close", "Close Tab", "Tabs"),
@@ -88,6 +93,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Tabs",
     ),
     action("client.tab.move_to_next_session", "Move Tab to Next Session", "Tabs"),
+    action("client.tab.move_to_new_window", "Move Tab to New Window", "Tabs"),
     hidden("client.tab.mute", "Mute Tab", "Tabs", &["muted?", "window_id?"]),
     hidden(
         "client.tab.unread",
@@ -189,6 +195,12 @@ pub const ACTIONS: &[ActionDef] = &[
     action("client.find.previous", "Find Previous", "Find"),
     hidden("client.palette.toggle", "Command Palette…", "View", &[]),
     action("client.sidebar.toggle", "Toggle Sidebar", "View"),
+    hidden(
+        "client.sidebar.host_filter",
+        "Filter Hosts",
+        "View",
+        &["host?", "shown?", "online_only?"],
+    ),
     action("client.sidebar.filter.focus", "Filter Sidebar", "View"),
     action(
         "client.sidebar.activity.by_session",
@@ -229,19 +241,46 @@ pub const ACTIONS: &[ActionDef] = &[
     action("client.agents.setup", "Install Rex for Agents", "App"),
     hidden("client.url.open", "Open URL", "App", &["url"]),
     hidden("client.key.forward", "Send Key to Server", "Keys", &[]),
+    action("client.key_hints.show", "Show Key Hints", "Keys"),
+    hidden("client.list.next", "Highlight Next List Row", "Keys", &[]),
+    hidden("client.list.previous", "Highlight Previous List Row", "Keys", &[]),
     hidden("client.mode.enter", "Enter Mode", "Keys", &["name", "once?"]),
     hidden("client.mode.exit", "Exit Mode", "Keys", &[]),
     hidden("client.mode.exit_all", "Exit All Modes", "Keys", &[]),
 ];
 
+/// An action for each setting that Rex for Mac has an action for, by the
+/// same name. The settings table is the source, so these are made once at
+/// run time.
+static SETTING_ACTIONS: LazyLock<Vec<ActionDef>> = LazyLock::new(|| {
+    settings::DEFS
+        .iter()
+        .filter_map(|def| {
+            let name: &'static str = Box::leak(def.action()?.into_boxed_str());
+            Some(ActionDef {
+                name,
+                title: def.title,
+                category: "Settings",
+                args: def.action_args(),
+                // A switch and a choice change without an argument.
+                in_palette: !matches!(def.kind, Kind::Number { .. } | Kind::Text { .. }),
+            })
+        })
+        .collect()
+});
+
+/// Every action: the ones listed above, then the settings' actions.
+pub fn all() -> impl Iterator<Item = &'static ActionDef> {
+    ACTIONS.iter().chain(SETTING_ACTIONS.iter())
+}
+
 pub fn find(name: &str) -> Option<&'static ActionDef> {
-    ACTIONS.iter().find(|action| action.name == name)
+    all().find(|action| action.name == name)
 }
 
 /// The actions, as `client.keymap` takes them.
 pub fn declarations() -> Value {
-    ACTIONS
-        .iter()
+    all()
         .map(|action| {
             let mut declared = json!({
                 "name": action.name,
@@ -478,9 +517,10 @@ mod tests {
 
     #[test]
     fn action_names_are_unique() {
-        for (index, action) in ACTIONS.iter().enumerate() {
+        let actions: Vec<&ActionDef> = all().collect();
+        for (index, action) in actions.iter().enumerate() {
             assert!(
-                ACTIONS[index + 1..].iter().all(|other| other.name != action.name),
+                actions[index + 1..].iter().all(|other| other.name != action.name),
                 "{} is listed twice",
                 action.name
             );

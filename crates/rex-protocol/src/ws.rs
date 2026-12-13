@@ -30,7 +30,13 @@ pub enum ConnectError {
     },
     #[error("the server did not accept the `{0}` subprotocol")]
     Subprotocol(String),
+    #[error("the account in {0} has characters an address can't carry")]
+    Account(String),
 }
+
+/// What comes before the account's name in the subprotocol that asks a
+/// login server for an account.
+const ACCOUNT_SUBPROTOCOL_PREFIX: &str = "rex.as.";
 
 fn install_crypto_provider() {
     static INSTALL: Once = Once::new();
@@ -53,10 +59,14 @@ pub(crate) async fn connect(
     };
 
     let mut request = endpoint.ws_url(path).into_client_request().map_err(handshake_error)?;
-    request.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        HeaderValue::from_str(subprotocol).expect("subprotocol is a valid header value"),
-    );
+    // A login server takes the account to connect as from a second
+    // subprotocol, `rex.as.` and the account's name.
+    let offered = match endpoint.account() {
+        Some(account) => format!("{subprotocol},{ACCOUNT_SUBPROTOCOL_PREFIX}{account}"),
+        None => subprotocol.to_owned(),
+    };
+    let offered = HeaderValue::from_str(&offered).map_err(|_| ConnectError::Account(endpoint.to_string()))?;
+    request.headers_mut().insert("Sec-WebSocket-Protocol", offered);
 
     let (sink, source, accepted) = match endpoint {
         Endpoint::Unix(socket) => {
@@ -93,4 +103,77 @@ fn accepted_subprotocol(headers: &tokio_tungstenite::tungstenite::http::HeaderMa
         .get("Sec-WebSocket-Protocol")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// Answers one connection as a server that takes the first subprotocol,
+    /// and returns the request it got.
+    async fn serve_once(listener: TcpListener) -> String {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let request = String::from_utf8_lossy(&request).into_owned();
+        let key = request
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("sec-websocket-key:")
+                    .then(|| line[18..].trim().to_owned())
+            })
+            .unwrap();
+        let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: rex.control.v1\r\n\r\n"
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        request
+    }
+
+    fn offered(request: &str) -> String {
+        request
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("sec-websocket-protocol:")
+                    .then(|| line[23..].trim().to_owned())
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn asks_a_login_server_for_the_account_in_the_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(serve_once(listener));
+        let endpoint = Endpoint::parse(&format!("http://alice@127.0.0.1:{port}")).unwrap();
+        let _connection = connect(&endpoint, "/api/control", "rex.control.v1").await.unwrap();
+        let request = server.await.unwrap();
+        assert_eq!(offered(&request), "rex.control.v1,rex.as.alice");
+        assert!(request.starts_with("GET /api/control "));
+        assert!(!request.contains("alice@"), "the account went out in the address");
+    }
+
+    #[tokio::test]
+    async fn offers_one_subprotocol_without_an_account() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(serve_once(listener));
+        let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let _connection = connect(&endpoint, "/api/control", "rex.control.v1").await.unwrap();
+        assert_eq!(offered(&server.await.unwrap()), "rex.control.v1");
+    }
 }

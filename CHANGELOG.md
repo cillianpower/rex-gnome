@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Questions, keys, and status
+
+- `rex.ui.pick` with `multiple`: Return ticks a row, and Ctrl+Return sends the ticked rows. Rows show their `icon`, and rows marked `selected` start ticked.
+- Hints for key sequences. After the first key of a sequence, the keys that can follow show. The `client.key_hints.show` action shows them on request.
+- Problems that the server finds in key bindings show in a toast and in Diagnostics.
+- Tabs show how far along a program is, and a symbol for what a blocked program waits for. Activity shows both too.
+- Sounds for programs that wait, fail, or finish. They are off by default.
+
+### Hosts
+
+- A host name with no scheme tries HTTPS on port 443, HTTPS on port 7297, and HTTP on port 7297.
+- An account before the host, as in `https://root@build.example.ts.net`, asks a login server for that account.
+- On a machine with no Rex server, the app keeps the hosts that you add.
+- The app speaks API revision 37. Undo Close has a time limit that you set.
+
+### Settings
+
+- Settings has the nine sections of Rex for Mac, with a search field. The Server section shows the server, Tailscale, and paired devices.
+- 63 `client.setting` actions, with the names and arguments of Rex for Mac.
+- Tabs above or below the panes, or in a sidebar on the left or right. A toolbar that shows on hover or stays hidden.
+- Compact panes, a highlight for the active pane, pane headers on hover, padding, and tabs that fill the toolbar.
+- Autobalance, focus that follows the mouse, and a pinch that zooms a pane.
+- Terminal settings: character spacing, ligatures, bold and italic, smoothing, fallback fonts, contrast, the theme palette for text, bright colors for bold text, cursor blink speed, and selection colors.
+- A default folder and a startup command for new sessions, and a choice of SSH agent.
+- A label for the app, for `rex -C`.
+
+### Interface
+
+- Menus on a right click: on a tab, a pane header, a terminal, and the rows of the sidebar.
+- Files that you drop on a terminal. The app types their paths. For another machine, it copies the files there first.
+- The sidebar has a filter for hosts, buttons for a new session and a new tab, and Activity. Sessions drag to a new place.
+- A tab shows an icon for each of its panes, in color.
+- A pane says when its program ended.
+- Rename Tab has a row that restores the default title.
+- New actions: Move Tab to New Window, Close Port Forward, and the two that move through a list.
+
+### Changed
+
+- The settings file has new keys. The app reads the old ones.
+- Closing the last tab of a session follows the Closing Last Tab setting.
+- Links that open another app, such as `ssh://` links, ask first.
+
 ## 0.1.0 - 2026-12-13
 
 The first release. It works with Rex server 1.0.
