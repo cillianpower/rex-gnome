@@ -37,9 +37,10 @@ REX = shutil.which("rex") or "/run/host/usr/bin/rex"
 PADDING_X = 10
 PADDING_Y = 6
 
-# A shell with a fixed prompt and nothing from the user's own setup.
+# A shell with a fixed prompt and nothing from the user's own setup. Without a
+# UTF-8 locale, Debian's bash takes the bytes of a typed "é" for Meta keys.
 SHELL = ["env", "-i", "TERM=xterm-256color", "HOME=/tmp", "PATH=/usr/bin:/bin", "PS1=$ ",
-         "bash", "--norc", "--noprofile"]
+         "LC_ALL=C.UTF-8", "bash", "--norc", "--noprofile"]
 
 INIT_LUA = """
 rex.bind("ctrl+shift+y", "client.tab.new")
