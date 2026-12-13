@@ -68,13 +68,13 @@ The Pages workflow deploys the site to GitHub Pages on each push to `main` that 
    git push origin v0.2.0
    ```
 
-The release workflow then does the rest:
+Two workflows then do the rest:
 
-1. It builds the packages on Debian 13 and Alpine 3.22, the oldest systems that the packages are for.
+1. The release workflow builds the packages on Debian 13 and Alpine 3.22, the oldest systems that the packages are for.
 2. It publishes a GitHub release with the packages, the tarballs, and `SHA256SUMS`. The release notes come from `CHANGELOG.md`.
-3. It updates the apt, dnf, and apk repositories on GitHub Pages, together with the install script.
+3. When the release workflow finishes, the Pages workflow starts. It builds the apt, dnf, and apk repositories from the packages of the latest release, and deploys them with the website and the install script.
 
-The workflow signs the packages and the repositories with two keys. It reads them from these repository secrets:
+The workflows sign the packages and the repositories with two keys. They read them from these repository secrets:
 
 | Secret | Contents |
 | --- | --- |

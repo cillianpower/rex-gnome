@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds the packages, publishes a GitHub
-# release, and updates the package repositories on GitHub Pages.
+# Pushing a tag such as v0.1.0 builds the packages and publishes a GitHub
+# release. When it finishes, pages.yml rebuilds the package repositories
+# from the release and deploys them with the website.
 on:
   push:
     tags: ["v*"]
@@ -66,7 +67,7 @@ jobs:
 
       # In a plain docker run, because JavaScript actions can't run in an
       # Alpine container job.
-      - name: Package and index in Alpine 3.22
+      - name: Package in Alpine 3.22
         env:
           APK_KEY: ${{ secrets.APK_PRIVATE_KEY }}
         run: docker run --rm -e APK_KEY -v "$PWD:/src" -w /src alpine:3.22 sh scripts/package-alpine
@@ -78,31 +79,18 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Release and repositories
+    name: GitHub release
     needs: [glibc, musl]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: write
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
-
-      - name: Install repository tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c
-
-      - name: Import the signing key
-        env:
-          GPG_KEY: ${{ secrets.PACKAGES_GPG_PRIVATE_KEY }}
-        run: printf '%s\n' "$GPG_KEY" | gpg --batch --import
 
       - name: Publish the GitHub release
         env:
@@ -116,15 +104,3 @@ jobs:
           # The release notes are the version's part of CHANGELOG.md.
           awk -v v="$version" '$0 ~ "^## " { on = ($2 == v) ; next } on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" release/* --title "rex-gnome $version" --notes-file notes.md --verify-tag
-
-      - name: Build the package repositories
-        run: scripts/build-repos release artifacts/musl/apk site
-
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: site
-
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

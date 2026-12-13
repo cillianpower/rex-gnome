@@ -4,9 +4,9 @@
 #   scripts/build-repos RELEASE_DIR APK_REPO_DIR SITE_DIR
 #
 # RELEASE_DIR holds the release's .deb and .rpm. APK_REPO_DIR is the signed
-# apk repository from scripts/package-alpine. The script writes the site to
-# SITE_DIR: the apt and dnf repositories, the apk repository, the public
-# keys, the install script, and the index page.
+# apk repository from scripts/build-apk-repo. The script writes to SITE_DIR:
+# the apt and dnf repositories, the apk repository, the public keys, and the
+# install script. The Pages workflow puts the website from www/ on top.
 #
 # It signs with the default key of gpg. It needs apt-ftparchive (apt-utils),
 # createrepo_c, and gpg.
@@ -20,7 +20,7 @@ rm -rf "$site"
 mkdir -p "$site/apt" "$site/rpm"
 site=$(realpath "$site")
 cp "$root/packaging/keys/rex-gnome-packages.asc" "$root/packaging/keys/rex-gnome.rsa.pub" \
-  "$root/scripts/install.sh" "$root/packaging/pages/index.html" "$site/"
+  "$root/scripts/install.sh" "$site/"
 
 # apt: a flat repository with a signed Release file.
 cp "$release"/*.deb "$site/apt/"
