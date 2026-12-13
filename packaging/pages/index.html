@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rex-gnome packages</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+  pre { background: #f6f8fa; padding: 0.75rem 1rem; border-radius: 6px; overflow-x: auto; }
+  code { font-family: ui-monospace, monospace; font-size: 0.9em; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0d1117; color: #e6edf3; }
+    pre { background: #161b22; }
+    a { color: #58a6ff; }
+  }
+</style>
+</head>
+<body>
+<h1>rex-gnome packages</h1>
+<p>Package repositories for <a href="https://github.com/grikomsn/rex-gnome">rex-gnome</a>, an unofficial Rex client for GNOME.</p>
+
+<h2>Install</h2>
+<p>This script picks the right method for your system:</p>
+<pre><code>curl -fsSL https://grikomsn.github.io/rex-gnome/install.sh | sh</code></pre>
+<p>rex-gnome needs a Rex server. <a href="https://www.superlogical.com/rex/docs/linux/installation">Install Rex</a> first.</p>
+
+<h2>Add a repository yourself</h2>
+<p>Debian 13 or later, Ubuntu 25.04 or later:</p>
+<pre><code>sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://grikomsn.github.io/rex-gnome/rex-gnome-packages.asc | sudo tee /etc/apt/keyrings/rex-gnome.asc &gt;/dev/null
+printf 'Types: deb\nURIs: https://grikomsn.github.io/rex-gnome/apt/\nSuites: ./\nSigned-By: /etc/apt/keyrings/rex-gnome.asc\n' | sudo tee /etc/apt/sources.list.d/rex-gnome.sources &gt;/dev/null
+sudo apt-get update &amp;&amp; sudo apt-get install rex-gnome</code></pre>
+
+<p>Fedora 42 or later:</p>
+<pre><code>printf '[rex-gnome]\nname=rex-gnome\nbaseurl=https://grikomsn.github.io/rex-gnome/rpm/\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://grikomsn.github.io/rex-gnome/rex-gnome-packages.asc\n' | sudo tee /etc/yum.repos.d/rex-gnome.repo &gt;/dev/null
+sudo dnf install rex-gnome</code></pre>
+
+<p>Alpine 3.22 or later:</p>
+<pre><code>curl -fsSL https://grikomsn.github.io/rex-gnome/rex-gnome.rsa.pub | doas tee /etc/apk/keys/rex-gnome.rsa.pub &gt;/dev/null
+echo https://grikomsn.github.io/rex-gnome/apk | doas tee -a /etc/apk/repositories &gt;/dev/null
+doas apk add --update-cache rex-gnome</code></pre>
+
+<h2>Signing keys</h2>
+<ul>
+  <li><a href="rex-gnome-packages.asc">rex-gnome-packages.asc</a> signs the apt and rpm repositories and the .rpm files. Fingerprint <code>716D 0BCF E973 5111 A303 A8A9 95FA 924C 216A DDF9</code>.</li>
+  <li><a href="rex-gnome.rsa.pub">rex-gnome.rsa.pub</a> signs the apk repository and the .apk files.</li>
+</ul>
+
+<p>Every release, with a tarball for other systems, is on the <a href="https://github.com/grikomsn/rex-gnome/releases">releases page</a>.</p>
+</body>
+</html>

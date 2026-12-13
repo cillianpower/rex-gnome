@@ -1,0 +1,41 @@
+#!/bin/sh
+# Packages rex-gnome on Alpine and builds a signed apk repository in
+# dist/apk. The release workflow runs it in an alpine:3.22 container:
+#
+#   docker run --rm -e APK_KEY -v "$PWD:/src" -w /src alpine:3.22 sh scripts/package-alpine
+#
+# APK_KEY holds the RSA private key that signs the package and the index.
+# Without it, both are unsigned.
+set -eu
+root=$(pwd)
+apk add --no-cache bash build-base pkgconf gtk4.0-dev libadwaita-dev curl tar xz git binutils abuild >/dev/null
+if ! command -v cargo >/dev/null 2>&1; then
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal >/dev/null
+fi
+PATH=$HOME/.cargo/bin:$PATH
+export PATH
+
+keydir=$(mktemp -d)
+key=
+if [ -n "${APK_KEY:-}" ]; then
+  key=$keydir/rex-gnome.rsa
+  printf '%s\n' "$APK_KEY" >"$key"
+fi
+APK_SIGNING_KEY_FILE=$key bash scripts/package
+
+# The repository: the package and its index.
+# apk finds a package in a repository by the name NAME-VERSION-rRELEASE.apk.
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+mkdir -p dist/apk/x86_64
+cp dist/*.apk "dist/apk/x86_64/rex-gnome-$version-r1.apk"
+cd dist/apk/x86_64
+if [ -n "$key" ]; then
+  # Trust the public key from the repository. Then the index step also checks
+  # that the package signature matches the key that users get.
+  cp "$root/packaging/keys/rex-gnome.rsa.pub" /etc/apk/keys/rex-gnome.rsa.pub
+  apk index --no-warnings --rewrite-arch x86_64 -o APKINDEX.tar.gz ./*.apk
+  abuild-sign -k "$key" -p rex-gnome.rsa.pub APKINDEX.tar.gz
+else
+  apk index --allow-untrusted --no-warnings --rewrite-arch x86_64 -o APKINDEX.tar.gz ./*.apk
+fi
+rm -rf "$keydir"

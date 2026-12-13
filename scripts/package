@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Builds a release and packages it into dist/.
+#
+# On a glibc system it makes a tarball, a .deb, an .rpm, and an Arch
+# package. On Alpine (musl) it makes a tarball and an .apk. Build on the
+# oldest system the packages are for: Debian 13 for glibc, Alpine 3.22 for
+# musl. The release workflow does this in containers.
+#
+# Packages are signed when these point to private keys:
+#   RPM_SIGNING_KEY_FILE   an ASCII-armored OpenPGP key, for the .rpm
+#   APK_SIGNING_KEY_FILE   an RSA key in PEM format, for the .apk
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+NFPM_VERSION=2.49.2
+NFPM_SHA256=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if [ -f /etc/alpine-release ]; then
+  libc=musl
+  packagers=(apk)
+  # Rust links musl programs statically by default. GTK needs dynamic linking.
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static"
+else
+  libc=gnu
+  packagers=(deb rpm archlinux)
+fi
+
+scripts/bootstrap-deps.sh
+cargo build --release --locked -p rex-gnome
+
+dist="$root/dist"
+stage="$dist/stage"
+rm -rf "$stage"
+install -Dm755 target/release/rex-gnome "$stage/usr/bin/rex-gnome"
+strip "$stage/usr/bin/rex-gnome"
+
+# The tarball: the same files, laid out for scripts/install.sh.
+name="rex-gnome-$version-x86_64-linux-$libc"
+tree="$dist/$name"
+data=crates/rex-gnome/data
+id=io.github.grikomsn.RexGnome
+rm -rf "$tree"
+install -Dm755 "$stage/usr/bin/rex-gnome" "$tree/bin/rex-gnome"
+install -Dm644 "$data/$id.desktop" "$tree/share/applications/$id.desktop"
+install -Dm644 "$data/$id.metainfo.xml" "$tree/share/metainfo/$id.metainfo.xml"
+install -Dm644 "$data/icons/hicolor/scalable/apps/$id.svg" "$tree/share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 LICENSE THIRD-PARTY.md README.md -t "$tree"
+tar -czf "$dist/$name.tar.gz" -C "$dist" "$name"
+rm -rf "$tree"
+
+# nFPM makes the distribution packages.
+nfpm="$root/vendor/nfpm-$NFPM_VERSION/nfpm"
+if [ ! -x "$nfpm" ]; then
+  mkdir -p "$root/vendor/dl" "$(dirname "$nfpm")"
+  archive="$root/vendor/dl/nfpm-$NFPM_VERSION.tar.gz"
+  curl -fsSL --retry 3 -o "$archive" \
+    "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+  echo "$NFPM_SHA256  $archive" | sha256sum -c
+  tar -xzf "$archive" -C "$(dirname "$nfpm")" nfpm
+fi
+export VERSION="$version"
+export RPM_SIGNING_KEY_FILE="${RPM_SIGNING_KEY_FILE:-}"
+export APK_SIGNING_KEY_FILE="${APK_SIGNING_KEY_FILE:-}"
+for packager in "${packagers[@]}"; do
+  "$nfpm" package --config packaging/nfpm.yaml --packager "$packager" --target "$dist/"
+done
+
+rm -rf "$stage"
+(cd "$dist" && ls -1)

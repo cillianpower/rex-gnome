@@ -17,7 +17,7 @@ arch=$(uname -m)
 fetch() { # url sha256 dest
   local url=$1 sha=$2 dest=$3
   if [ ! -f "$dest" ] || ! echo "$sha  $dest" | sha256sum -c --status; then
-    curl -fL --retry 3 -o "$dest" "$url"
+    curl -fsSL --retry 3 -o "$dest" "$url"
     echo "$sha  $dest" | sha256sum -c
   fi
 }

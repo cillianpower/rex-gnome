@@ -1,0 +1,75 @@
+# One description of the package, for nFPM to make .deb, .rpm, .apk, and
+# Arch packages from. scripts/package fills in the version and the files.
+name: rex-gnome
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: x11
+priority: optional
+maintainer: rex-gnome maintainers <grikomsn@users.noreply.github.com>
+description: |-
+  Unofficial client for the Rex terminal multiplexer.
+  A native GNOME app that shows the sessions, tabs, and panes of a Rex
+  server. It needs a Rex server from Superlogical, which is not part of
+  this package.
+vendor: rex-gnome
+homepage: https://github.com/grikomsn/rex-gnome
+license: MIT
+
+contents:
+  - src: ./dist/stage/usr/bin/rex-gnome
+    dst: /usr/bin/rex-gnome
+    file_info:
+      mode: 0755
+  - src: ./crates/rex-gnome/data/io.github.grikomsn.RexGnome.desktop
+    dst: /usr/share/applications/io.github.grikomsn.RexGnome.desktop
+  - src: ./crates/rex-gnome/data/io.github.grikomsn.RexGnome.metainfo.xml
+    dst: /usr/share/metainfo/io.github.grikomsn.RexGnome.metainfo.xml
+  - src: ./crates/rex-gnome/data/icons/hicolor/scalable/apps/io.github.grikomsn.RexGnome.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.grikomsn.RexGnome.svg
+  - src: ./LICENSE
+    dst: /usr/share/licenses/rex-gnome/LICENSE
+  - src: ./THIRD-PARTY.md
+    dst: /usr/share/doc/rex-gnome/THIRD-PARTY.md
+  - src: ./README.md
+    dst: /usr/share/doc/rex-gnome/README.md
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.41)
+      - libgtk-4-1 (>= 4.18)
+      - libadwaita-1-0 (>= 1.7)
+    recommends:
+      - openssh-client
+  rpm:
+    depends:
+      - glibc >= 2.41
+      - gtk4 >= 4.18
+      - libadwaita >= 1.7
+    recommends:
+      - openssh-clients
+  apk:
+    depends:
+      - gtk4.0>=4.18
+      - libadwaita>=1.7
+  archlinux:
+    depends:
+      - gtk4>=4.18
+      - libadwaita>=1.7
+
+rpm:
+  summary: Unofficial client for the Rex terminal multiplexer
+  group: User Interface/X
+  signature:
+    key_file: ${RPM_SIGNING_KEY_FILE}
+
+apk:
+  signature:
+    key_file: ${APK_SIGNING_KEY_FILE}
+    key_name: rex-gnome.rsa.pub
+
+archlinux:
+  packager: rex-gnome maintainers <grikomsn@users.noreply.github.com>

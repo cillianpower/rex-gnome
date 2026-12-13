@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Builds the package repositories that GitHub Pages serves.
+#
+#   scripts/build-repos RELEASE_DIR APK_REPO_DIR SITE_DIR
+#
+# RELEASE_DIR holds the release's .deb and .rpm. APK_REPO_DIR is the signed
+# apk repository from scripts/package-alpine. The script writes the site to
+# SITE_DIR: the apt and dnf repositories, the apk repository, the public
+# keys, the install script, and the index page.
+#
+# It signs with the default key of gpg. It needs apt-ftparchive (apt-utils),
+# createrepo_c, and gpg.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+release=$(realpath "$1")
+apk_repo=$(realpath "$2")
+site=$3
+
+rm -rf "$site"
+mkdir -p "$site/apt" "$site/rpm"
+site=$(realpath "$site")
+cp "$root/packaging/keys/rex-gnome-packages.asc" "$root/packaging/keys/rex-gnome.rsa.pub" \
+  "$root/scripts/install.sh" "$root/packaging/pages/index.html" "$site/"
+
+# apt: a flat repository with a signed Release file.
+cp "$release"/*.deb "$site/apt/"
+(
+  cd "$site/apt"
+  apt-ftparchive packages . >Packages
+  gzip -9 -k Packages
+  apt-ftparchive -o APT::FTPArchive::Release::Origin=rex-gnome \
+    -o APT::FTPArchive::Release::Label=rex-gnome release . >Release
+  gpg --batch --yes --clearsign -o InRelease Release
+  gpg --batch --yes --armor --detach-sign -o Release.gpg Release
+)
+
+# dnf: the signed .rpm, with signed metadata.
+cp "$release"/*.rpm "$site/rpm/"
+createrepo_c --quiet "$site/rpm"
+gpg --batch --yes --armor --detach-sign -o "$site/rpm/repodata/repomd.xml.asc" "$site/rpm/repodata/repomd.xml"
+
+# apk: already indexed and signed.
+cp -R "$apk_repo" "$site/apk"
+
+find "$site" -type f | sed "s|^$site/||" | sort
