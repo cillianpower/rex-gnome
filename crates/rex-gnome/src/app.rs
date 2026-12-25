@@ -1913,6 +1913,9 @@ impl App {
         }
         if active {
             button.add_css_class("active");
+            // libadwaita's name for a header bar button with a background.
+            // GTK styles that clear the others keep this one.
+            button.add_css_class("raised");
         }
         button.set_child(Some(&content));
         button.set_focus_on_click(false);
