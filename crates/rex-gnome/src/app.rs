@@ -771,6 +771,7 @@ impl App {
         style::load(
             &theme,
             &style::Look {
+                system_colors: settings.system_colors,
                 tint: settings.tint,
                 inactive_opacity: settings.inactive_pane_opacity,
                 inactive_surface: settings.inactive_surface_opacity,
@@ -990,6 +991,7 @@ impl App {
             smoothing: settings.font_smoothing,
             contrast: settings.contrast,
             force_palette: settings.force_palette,
+            clear_background: settings.system_colors,
             bold_bright: match settings.bold_bright.as_str() {
                 "always" => true,
                 "light_themes" => !dark,

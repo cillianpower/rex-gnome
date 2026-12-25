@@ -2,7 +2,8 @@
 //!
 //! The sizes follow the opaque "Classic" look of Rex for Mac: a flat window,
 //! tabs as pills in a tray, and panes as rounded cards. The colors come from
-//! the terminal theme, so the window matches its terminals.
+//! the terminal theme, so the window matches its terminals. With the system
+//! colors on, they come from libadwaita, so the window matches other apps.
 
 use std::cell::RefCell;
 
@@ -14,6 +15,7 @@ use crate::theme::{self, TerminalTheme, hex, mix};
 /// The colors the styles are written with.
 struct Tokens {
     canvas: String,
+    sidebar: String,
     text: String,
     text_secondary: String,
     tray: String,
@@ -28,6 +30,10 @@ struct Tokens {
     stroke: String,
     control: String,
     highlight: String,
+    highlight_text: String,
+    /// Behind what lies over a terminal, which has to hide the text there.
+    chip: String,
+    header_over: String,
     accent: String,
     success: String,
     warning: String,
@@ -47,6 +53,7 @@ fn primer_tokens(dark: bool) -> Tokens {
     let token = |light: &str, dark_value: &str| if dark { dark_value } else { light }.to_owned();
     Tokens {
         canvas: token("#f6f7f9", "#090d13"),
+        sidebar: token("#f6f7f9", "#090d13"),
         text: token("#1f2328", "#e6edf3"),
         text_secondary: token("#696d71", "#82878c"),
         tray: token("rgba(31, 35, 40, 0.06)", "#1e2023"),
@@ -61,6 +68,9 @@ fn primer_tokens(dark: bool) -> Tokens {
         stroke: token("#d1d2d5", "#424549"),
         control: token("rgba(31, 35, 40, 0.05)", "rgba(230, 237, 243, 0.06)"),
         highlight: token("#0062f6", "#1c63c7"),
+        highlight_text: token("#ffffff", "#ffffff"),
+        chip: token("#fafbfc", "#2c3034"),
+        header_over: token("#ffffff", "#0d1117"),
         accent: token("#0667d8", "#3485fa"),
         success: token("#116329", "#3fb950"),
         warning: token("#9d5c00", "#d29922"),
@@ -77,21 +87,25 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
     let dark = theme.is_dark();
     let black = Rgb::new(0, 0, 0);
     let white = Rgb::new(255, 255, 255);
+    let canvas = hex(if dark {
+        mix(background, black, 0.3)
+    } else {
+        mix(background, foreground, 0.06)
+    });
+    let tab_selected = hex(if dark {
+        mix(background, foreground, 0.16)
+    } else {
+        mix(background, white, 0.6)
+    });
     Tokens {
-        canvas: hex(if dark {
-            mix(background, black, 0.3)
-        } else {
-            mix(background, foreground, 0.06)
-        }),
+        sidebar: canvas.clone(),
+        canvas,
         text: hex(foreground),
         text_secondary: hex(mix(foreground, background, 0.42)),
         tray: rgba(foreground, 0.08),
         tab_text: hex(mix(foreground, background, 0.3)),
-        tab_selected: hex(if dark {
-            mix(background, foreground, 0.16)
-        } else {
-            mix(background, white, 0.6)
-        }),
+        chip: tab_selected.clone(),
+        tab_selected,
         tab_outline: rgba(foreground, 0.1),
         hover: rgba(foreground, 0.06),
         pane: hex(background),
@@ -105,6 +119,8 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
         stroke: rgba(foreground, 0.22),
         control: rgba(foreground, 0.06),
         highlight: hex(theme.ansi[4]),
+        highlight_text: "#ffffff".to_owned(),
+        header_over: hex(background),
         accent: hex(theme.ansi[4]),
         success: hex(theme.ansi[2]),
         warning: hex(theme.ansi[3]),
@@ -114,15 +130,54 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
     }
 }
 
-fn tokens(theme: &TerminalTheme, tint: bool) -> Tokens {
+/// The colors of libadwaita, by the names that it documents for apps. GTK
+/// looks them up when it draws, so they follow the desktop's accent color,
+/// high contrast, and the user's own `gtk.css`.
+fn system_tokens() -> Tokens {
+    let text = |percent: &str| format!("color-mix(in srgb, currentColor {percent}, transparent)");
+    let color = |name: &str| format!("var(--{name})");
+    Tokens {
+        canvas: color("window-bg-color"),
+        sidebar: color("sidebar-bg-color"),
+        text: color("window-fg-color"),
+        text_secondary: text("var(--dim-opacity)"),
+        tray: text("7%"),
+        tab_text: text("80%"),
+        tab_selected: color("active-toggle-bg-color"),
+        tab_outline: "transparent".to_owned(),
+        hover: text("7%"),
+        pane: color("view-bg-color"),
+        pane_border: color("border-color"),
+        pane_border_focused: text("30%"),
+        raised: color("popover-bg-color"),
+        stroke: color("border-color"),
+        control: text("7%"),
+        highlight: color("accent-bg-color"),
+        highlight_text: color("accent-fg-color"),
+        chip: color("popover-bg-color"),
+        header_over: color("popover-bg-color"),
+        accent: color("accent-color"),
+        success: color("success-color"),
+        warning: color("warning-color"),
+        danger: color("error-color"),
+        magenta: color("accent-purple"),
+        cyan: color("accent-teal"),
+    }
+}
+
+fn tokens(theme: &TerminalTheme, look: &Look) -> Tokens {
+    if look.system_colors {
+        return system_tokens();
+    }
     match theme.name.as_str() {
         theme::DEFAULT_LIGHT => primer_tokens(false),
         theme::DEFAULT_DARK => primer_tokens(true),
-        _ if tint => derived_tokens(theme),
+        _ if look.tint => derived_tokens(theme),
         // Without the tint, the window keeps the default colors, and only
         // the panes take the theme's.
         _ => Tokens {
             pane: hex(theme.background),
+            header_over: hex(theme.background),
             ..primer_tokens(theme.is_dark())
         },
     }
@@ -131,6 +186,8 @@ fn tokens(theme: &TerminalTheme, tint: bool) -> Tokens {
 /// What the settings say about how the window looks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
+    /// Whether the window has libadwaita's colors in place of the theme's.
+    pub system_colors: bool,
     /// Whether the theme colors the window as well as the panes.
     pub tint: bool,
     /// How opaque the content of a pane without the focus is.
@@ -149,6 +206,7 @@ pub struct Look {
 impl Default for Look {
     fn default() -> Self {
         Self {
+            system_colors: false,
             tint: true,
             inactive_opacity: 0.7,
             inactive_surface: 1.0,
@@ -162,7 +220,7 @@ impl Default for Look {
 const TEMPLATE: &str = include_str!("../data/style.css");
 
 fn css(theme: &TerminalTheme, look: &Look) -> String {
-    let tokens = tokens(theme, look.tint);
+    let tokens = tokens(theme, look);
     let opacity = format!("{:.2}", look.inactive_opacity);
     let canvas = gdk::RGBA::parse(tokens.canvas.as_str()).ok();
     // The surface of a pane without the focus, part of the way to the
@@ -176,7 +234,13 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
             );
             hex(mix(canvas, theme.background, look.inactive_surface.clamp(0.0, 1.0)))
         }
-        None => tokens.pane.clone(),
+        // Only GTK knows the system's colors, so it mixes them.
+        None => format!(
+            "color-mix(in srgb, {} {:.0}%, {})",
+            tokens.pane,
+            look.inactive_surface.clamp(0.0, 1.0) * 100.0,
+            tokens.canvas
+        ),
     };
     let active_border = match &look.active_border {
         Some((color, opacity)) => {
@@ -205,6 +269,7 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
     // Longer names come before the names they start with.
     let pairs = [
         ("@canvas@", &tokens.canvas),
+        ("@sidebar@", &tokens.sidebar),
         ("@text_secondary@", &tokens.text_secondary),
         ("@text@", &tokens.text),
         ("@tray@", &tokens.tray),
@@ -219,6 +284,9 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
         ("@stroke@", &tokens.stroke),
         ("@control@", &tokens.control),
         ("@highlight@", &tokens.highlight),
+        ("@highlight_text@", &tokens.highlight_text),
+        ("@chip@", &tokens.chip),
+        ("@header_over@", &tokens.header_over),
         ("@accent@", &tokens.accent),
         ("@success@", &tokens.success),
         ("@warning@", &tokens.warning),
@@ -305,6 +373,22 @@ mod tests {
         assert!(bordered.contains(&format!("rgba({}, {}, {}, 0.5)", red.r, red.g, red.b)));
         assert!(bordered.contains("border-width: 2px") && plain.contains("border-width: 1px"));
         assert!(!bordered.contains('@'));
+    }
+
+    #[test]
+    fn system_colors_leave_none_of_the_themes() {
+        let look = Look {
+            system_colors: true,
+            inactive_surface: 0.5,
+            ..Look::default()
+        };
+        let system = css(&theme::find("Nord", true), &look);
+        assert!(!system.contains('@') && !system.contains('#'));
+        assert!(system.contains("background-color: var(--window-bg-color)"));
+        assert!(system.contains("color-mix(in srgb, var(--view-bg-color) 50%, var(--window-bg-color))"));
+        // The theme and its tint make no difference.
+        let untinted = Look { tint: false, ..look };
+        assert_eq!(system, css(&theme::default_for(true), &untinted));
     }
 
     #[test]

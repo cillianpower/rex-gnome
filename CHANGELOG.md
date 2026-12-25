@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use System Colors, in Settings > Interface. The window takes the colors of libadwaita in place of the theme's, so it follows the accent color, high contrast, and your own `gtk.css`. Terminals show the same background. It is off by default.
+
 ## 0.1.1 - 2026-12-13
 
 ### Questions, keys, and status

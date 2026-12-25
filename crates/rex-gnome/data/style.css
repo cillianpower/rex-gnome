@@ -1,6 +1,10 @@
-window.rex-window,
-window.rex-window .sidebar-pane {
+window.rex-window {
   background-color: @canvas@;
+  color: @text@;
+}
+
+window.rex-window .sidebar-pane {
+  background-color: @sidebar@;
   color: @text@;
 }
 
@@ -167,7 +171,7 @@ window.rex-window .sidebar-pane {
 /* A header that isn't always shown lies over the top of the terminal. */
 
 .pane-header.over {
-  background-color: @pane@;
+  background-color: @header_over@;
   border-bottom: 1px solid @pane_border@;
 }
 
@@ -189,7 +193,7 @@ rex-pane-layout.compact .pane:not(.floating) {
   padding: 2px 10px;
   border-radius: 11px;
   font-size: 0.85em;
-  background-color: @tab_selected@;
+  background-color: @chip@;
   border: 1px solid @pane_border_focused@;
   color: @text_secondary@;
 }
@@ -212,7 +216,7 @@ rex-pane-layout.compact .pane:not(.floating) {
   padding: 0 12px;
   border-radius: 14px;
   border: 1px solid @pane_border_focused@;
-  background-color: @tab_selected@;
+  background-color: @chip@;
   color: @text@;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
@@ -375,7 +379,7 @@ rex-pane-layout.compact .pane:not(.floating) {
 
 .palette-list row:selected {
   background-color: @highlight@;
-  color: #ffffff;
+  color: @highlight_text@;
 }
 
 .palette-row {

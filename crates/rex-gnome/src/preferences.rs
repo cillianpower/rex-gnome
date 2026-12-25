@@ -92,6 +92,7 @@ const SECTIONS: &[Section] = &[
                 entries: &[
                     Setting("interface.appearance.scheme"),
                     Setting("interface.appearance.tint"),
+                    Setting("appearance/system-colors"),
                 ],
             },
             Group {

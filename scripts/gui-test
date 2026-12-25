@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # REX_GNOME_BIN names another build of the app to test.
@@ -425,6 +426,43 @@ class Harness:
 def expect(condition, message):
     if not condition:
         raise Failure(message)
+
+
+def pixel(path, x, y):
+    """The color of one pixel of a PNG picture, as GTK writes them: 8 bits
+    to a channel, and not interlaced."""
+    with open(path, "rb") as file:
+        data = file.read()
+    position, packed = 8, b""
+    while position < len(data):
+        length = int.from_bytes(data[position:position + 4], "big")
+        kind, body = data[position + 4:position + 8], data[position + 8:position + 8 + length]
+        if kind == b"IHDR":
+            width, depth, color = int.from_bytes(body[:4], "big"), body[8], body[9]
+            expect(depth == 8 and color in (2, 6), f"{path} is not an 8-bit color picture")
+        elif kind == b"IDAT":
+            packed += body
+        position += length + 12
+    size = 4 if color == 6 else 3
+    stride = width * size
+    raw, above = zlib.decompress(packed), bytearray(stride)
+    for row in range(int(y) + 1):
+        start = row * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):
+            left = line[i - size] if i >= size else 0
+            corner = above[i - size] if i >= size else 0
+            if kind == 1:
+                line[i] = (line[i] + left) & 255
+            elif kind == 2:
+                line[i] = (line[i] + above[i]) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (left + above[i]) // 2) & 255
+            elif kind == 4:
+                guess = left + above[i] - corner
+                line[i] = (line[i] + min((left, above[i], corner), key=lambda near: abs(guess - near))) & 255
+        above = line
+    return "#" + bytes(above[int(x) * size:int(x) * size + 3]).hex()
 
 
 # The tests. Each makes its own session, so they don't depend on each other.
@@ -1922,6 +1960,62 @@ def test_themes_and_settings(h):
     h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
 
 
+def test_system_colors(h):
+    """With the system colors on, the window and the terminals follow the user's gtk.css."""
+    config = os.path.join(h.dir, "config")
+    path = os.path.join(config, "rex-gnome", "settings.ini")
+    styles = os.path.join(config, "gtk-4.0", "gtk.css")
+    session_id, block_id = h.fresh_session("system-colors")
+
+    def colors(name):
+        """The toolbar's color between its buttons, and a terminal's in an empty place."""
+        picture, state = h.shot(name), h.state()
+        left, top = state["surface_offset"]
+        x, y, width, _ = h.pane(block_id)["bounds"]
+        toolbar = state["toolbar"]["bounds"]
+        return (pixel(picture, left + toolbar[0] + toolbar[2] / 2, top + toolbar[1] + 4),
+                pixel(picture, left + x + width / 2, top + y + 120))
+
+    def restart(settings):
+        h.stop_app()
+        with open(path, "w") as file:
+            file.write(settings)
+        h.start_app()
+        h.action("select-session", "system-colors")
+        h.until("the pane", lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["bounds"])
+
+    with open(path) as file:
+        text = file.read()
+    # The file may hold the key already, and the last one read wins.
+    lines = [line for line in text.splitlines() if not line.startswith("system-colors=")]
+    without = "\n".join(lines) + "\n"
+    if "[appearance]" not in without:
+        without += "\n[appearance]\n"
+    os.makedirs(os.path.dirname(styles), exist_ok=True)
+    try:
+        with open(styles, "w") as file:
+            file.write("@define-color window_bg_color #203040;\n@define-color view_bg_color #405060;\n")
+        restart(without)
+        expect(colors("system-colors-off") == ("#090d13", "#0d1117"), "the theme's colors changed with the setting off")
+        restart(without.replace("[appearance]", "[appearance]\nsystem-colors=true", 1))
+        h.until("the window and the terminal to take the colors of gtk.css",
+                lambda: colors("system-colors-on") == ("#203040", "#405060"))
+        # A background that a program sets still shows.
+        pane = h.pane(block_id)
+        h.click(*h.cell(pane, 30, 10))
+        h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+        h.enter(r"printf '\033]11;#804020\007'")
+        h.until("the program's background", lambda: colors("system-colors-program")[1] == "#804020")
+        with open(os.path.join(h.dir, "app.log")) as file:
+            expect("Theme parser" not in file.read(), "GTK could not read the styles")
+    finally:
+        h.stop_app()
+        os.remove(styles)
+        with open(path, "w") as file:
+            file.write(text)
+        h.start_app()
+
+
 def test_activity(h):
     """A program's status shows on its tab and in Activity."""
     session_id, block_id = h.fresh_session("activity")
@@ -2345,6 +2439,7 @@ TESTS = [
     ("askpass", test_askpass),
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
+    ("system-colors", test_system_colors),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),

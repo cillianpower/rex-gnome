@@ -93,6 +93,7 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - **The quick terminal** is a separate window that shows the session named `quick`. GNOME does not let apps use global keys. To get a key for it, bind `gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"` in Settings > Keyboard > Custom Shortcuts. Its settings are the host, its size, and whether it hides when it loses the keyboard.
 - **Port forwarding** and **copying files to another machine** use the `rex` command, which Rex installs with its server.
 - **Tab previews** show the last lines of text in the tab, not a picture.
+- **Use System Colors** gives the window and the terminal backgrounds the colors of libadwaita. The Mac app has no such setting. It is off by default.
 - **Sounds** are the desktop's own, from its sound theme. They are off by default.
 - **Program icons** are 17 symbolic icons for kinds of program. Rex's glyphs are its artwork, so they are not included.
 - **Updates** come from the package manager, so the update actions of the Mac app are not here. The privacy permissions of the Mac app are not here either, because Linux does not need them.

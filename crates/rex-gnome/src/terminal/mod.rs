@@ -118,6 +118,9 @@ pub struct Options {
     pub contrast: bool,
     /// Whether colors outside the theme move to the nearest theme color.
     pub force_palette: bool,
+    /// Whether the theme's background is left out, for the color of the pane
+    /// behind to show.
+    pub clear_background: bool,
     /// Whether bold text in one of the eight plain colors uses the bright
     /// one.
     pub bold_bright: bool,
@@ -149,6 +152,7 @@ impl Default for Options {
             smoothing: true,
             contrast: false,
             force_palette: false,
+            clear_background: false,
             bold_bright: false,
             cursor_style: CursorStyle::Block,
             cursor_blink: None,
@@ -1095,10 +1099,12 @@ mod imp {
             let mut terminal = self.terminal.borrow_mut();
             let Some(terminal) = terminal.as_mut() else {
                 // Nothing has arrived yet. Show the theme's background.
-                snapshot.append_color(
-                    &rgba(theme.background, 1.0),
-                    &graphene::Rect::new(0.0, 0.0, width, height),
-                );
+                if !self.options.get().clear_background {
+                    snapshot.append_color(
+                        &rgba(theme.background, 1.0),
+                        &graphene::Rect::new(0.0, 0.0, width, height),
+                    );
+                }
                 return;
             };
             let mut render = self.render.borrow_mut();
@@ -1138,10 +1144,13 @@ mod imp {
             } else {
                 Vec::new()
             };
-            snapshot.append_color(
-                &rgba(colors.background, 1.0),
-                &graphene::Rect::new(0.0, 0.0, width, height),
-            );
+            // A background that a program set is always drawn.
+            if !options.clear_background || colors.background != theme.background {
+                snapshot.append_color(
+                    &rgba(colors.background, 1.0),
+                    &graphene::Rect::new(0.0, 0.0, width, height),
+                );
+            }
 
             let mut cache = self.row_cache.borrow_mut();
             if render.dirty() == Dirty::Full {

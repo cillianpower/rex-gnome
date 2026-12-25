@@ -76,6 +76,8 @@ pub struct Settings {
     pub color_scheme: ColorScheme,
     /// Whether the theme colors the window as well as the terminals.
     pub tint: bool,
+    /// Whether the window has the system's colors, whatever the theme.
+    pub system_colors: bool,
     /// The theme for the light appearance, by name.
     pub theme_light: String,
     /// The theme for the dark appearance.
@@ -249,6 +251,7 @@ impl Default for Settings {
         Self {
             color_scheme: ColorScheme::System,
             tint: true,
+            system_colors: false,
             theme_light: theme::DEFAULT_LIGHT.to_owned(),
             theme_dark: theme::DEFAULT_DARK.to_owned(),
             font: String::new(),
@@ -583,6 +586,14 @@ pub static DEFS: &[SettingDef] = &[
         APPEARANCE,
         "tint",
         tint
+    ),
+    flag!(
+        "",
+        "Use System Colors",
+        "The window looks like other apps on this desktop, and the theme colors only the text in the terminals.",
+        APPEARANCE,
+        "system-colors",
+        system_colors
     ),
     choice!(
         "interface.toolbar.layout",
@@ -1577,6 +1588,7 @@ mod tests {
     fn round_trips_through_a_key_file() {
         let mut settings = Settings {
             color_scheme: ColorScheme::Dark,
+            system_colors: true,
             theme_light: "Solarized Light".to_owned(),
             theme_dark: "Nord".to_owned(),
             font: "JetBrains Mono 12".to_owned(),

@@ -38,6 +38,8 @@ The arguments are those of Rex for Mac:
 
 A theme sets the terminal colors. The window colors follow from them.
 
+To give the window the colors of other GTK apps, turn on Settings > Interface > Use System Colors. The window then follows the accent color, high contrast, and your own `gtk.css`. The theme colors only the text in the terminals.
+
 The app has 34 built-in themes. It follows the light and dark appearance of the desktop.
 
 Rex's own 41 themes are Superlogical's artwork, so the app does not include them.
