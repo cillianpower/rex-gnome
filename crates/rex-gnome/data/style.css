@@ -26,14 +26,14 @@ window.rex-window .sidebar-pane {
 
 .tab-tray {
   background-color: @tray@;
-  border-radius: 17px;
+  border-radius: 9999px;
   padding: 2px;
 }
 
 .tab-tray button.tab {
   min-height: 30px;
   padding: 0 4px 0 10px;
-  border-radius: 15px;
+  border-radius: 9999px;
   font-weight: normal;
   color: @tab_text@;
   background: none;

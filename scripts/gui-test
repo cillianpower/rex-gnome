@@ -2016,6 +2016,38 @@ def test_system_colors(h):
         h.start_app()
 
 
+def test_toolbar_height(h):
+    """The toolbar is as high as other header bars, and a gtk.css that makes those shorter works on it."""
+    styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
+    h.fresh_session("toolbar-height")
+
+    def height():
+        return h.state()["toolbar"]["bounds"][3]
+
+    def restart():
+        h.stop_app()
+        h.start_app()
+        h.action("select-session", "toolbar-height")
+        h.until("the tab", lambda: h.state()["tab_bounds"])
+
+    # libadwaita's own height for a header bar.
+    expect(height() == 46, f"the toolbar is {height()} high, not 46")
+    os.makedirs(os.path.dirname(styles), exist_ok=True)
+    try:
+        with open(styles, "w") as file:
+            file.write("toolbarview > .top-bar headerbar { min-height: 32px; }\n"
+                       "toolbarview > .top-bar headerbar > windowhandle > box { padding: 0 5px; }\n"
+                       "headerbar button { min-height: 22px; padding: 0 8px; }\n"
+                       "headerbar box.start button, headerbar box.end button { margin: 5px 0; }\n")
+        restart()
+        h.shot("toolbar-short")
+        expect(height() == 32, f"the toolbar is {height()} high, not the 32 that gtk.css asks for")
+    finally:
+        h.stop_app()
+        os.remove(styles)
+        h.start_app()
+
+
 def test_activity(h):
     """A program's status shows on its tab and in Activity."""
     session_id, block_id = h.fresh_session("activity")
@@ -2440,6 +2472,7 @@ TESTS = [
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
+    ("toolbar-height", test_toolbar_height),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),

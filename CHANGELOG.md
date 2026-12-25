@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Use System Colors, in Settings > Interface. The window takes the colors of libadwaita in place of the theme's, so it follows the accent color, high contrast, and your own `gtk.css`. Terminals show the same background. It is off by default.
+- The session button shows the host beside the session's name, not under it. The toolbar is now 46 high, as in other GNOME apps, and a `gtk.css` that makes header bars shorter works on it.
 
 ## 0.1.1 - 2026-12-13
 

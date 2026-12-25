@@ -8,7 +8,7 @@ Sizes are in points, from the accessibility tree and screenshots of the Mac app.
 
 | Part | Rex for Mac | rex-gnome |
 | --- | --- | --- |
-| Toolbar | 46 high. Window controls, session button, tab tray, then Activity, Command Palette, New Tab. | An `AdwHeaderBar`, 46 high. Sidebar toggle, session button, tab tray, then Activity, Command Palette, New Tab, window controls. |
+| Toolbar | 46 high. Window controls, session button, tab tray, then Activity, Command Palette, New Tab. | An `AdwHeaderBar`, 46 high. Sidebar toggle, session button with the host beside the name, tab tray, then Activity, Command Palette, New Tab, window controls. |
 | Toolbar place | Above or below the panes, or a sidebar on the left or right. It can show on hover, or stay hidden until Reveal Toolbar. | Same. |
 | Tab tray | 34 high, fully rounded. Pills 30 high, 66 to 242 wide, no gap. Scrolls when full. | Same shape. Pills size to their title, up to 26 characters. Scrolls when full. Tabs can fill the toolbar. |
 | Tab icons | A tile for each pane, up to 5, with the focused pane's in front. About 180 program glyphs, in color. | An icon for each pane, up to 5. 17 symbolic icons for kinds of program, in color. |
