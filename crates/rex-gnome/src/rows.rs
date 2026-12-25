@@ -396,6 +396,7 @@ impl TabButton {
         let button = gtk::Button::new();
         button.add_css_class("flat");
         button.add_css_class("tab");
+        button.add_css_class("circular");
         button.set_child(Some(&content));
         button.set_focus_on_click(false);
         button.set_can_focus(false);

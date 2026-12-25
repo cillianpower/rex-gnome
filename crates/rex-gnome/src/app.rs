@@ -260,10 +260,11 @@ impl App {
         session_label.add_css_class("session-name");
         let host_label = gtk::Label::new(None);
         host_label.add_css_class("session-host");
-        let session_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // One line, so that the toolbar can be as short as other header bars.
+        let session_text = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_text.set_valign(gtk::Align::Center);
-        session_label.set_xalign(0.0);
-        host_label.set_xalign(0.0);
+        session_label.set_valign(gtk::Align::Baseline);
+        host_label.set_valign(gtk::Align::Baseline);
         session_text.append(&session_label);
         session_text.append(&host_label);
         let session_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);

@@ -29,7 +29,7 @@ window.rex-window overlay-split-view .sidebar-pane {
 
 .tab-tray {
   background-color: @tray@;
-  border-radius: 17px;
+  border-radius: 9999px;
   padding: 2px;
 }
 
@@ -39,7 +39,7 @@ window.rex-window overlay-split-view .sidebar-pane {
 .tab-tray button.tab {
   min-height: 30px;
   padding: 0 26px 0 10px;
-  border-radius: 15px;
+  border-radius: 9999px;
   font-weight: normal;
   color: @tab_text@;
   background: none;

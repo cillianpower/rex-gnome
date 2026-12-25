@@ -12,6 +12,10 @@
 
 - Smooth scrolling. The wheel moves the history over a few frames. A touchpad moves it by pixels, and a flick runs on. The view always stops on a whole line. The setting is in Settings > Terminal, and it is on by default.
 
+### Toolbar
+
+- The session button shows the host beside the session's name, not under it. The toolbar is now 46 high, as in other GNOME apps, and a `gtk.css` that makes header bars shorter works on it.
+
 ## 0.3.0 - 2026-12-29
 
 ### Links
