@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Speed
+
+- Keys reach a remote host sooner over HTTP and HTTPS. A key no longer waits for the server to confirm the key before it.
+
 ## 0.3.0 - 2026-12-29
 
 ### Links

@@ -83,7 +83,9 @@ pub(crate) async fn connect(
         }
         Endpoint::Url(_) => {
             install_crypto_provider();
-            let (ws, response) = tokio_tungstenite::connect_async(request)
+            // Without Nagle's algorithm: it holds a key back until the server
+            // has acknowledged the one before, which takes a round trip.
+            let (ws, response) = tokio_tungstenite::connect_async_with_config(request, None, true)
                 .await
                 .map_err(handshake_error)?;
             let accepted = accepted_subprotocol(response.headers());
