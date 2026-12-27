@@ -8,6 +8,10 @@
 - A tab shows after one round trip to the server, not two.
 - A key that you type on this computer shows sooner. GTK held its echo back for about one refresh of the screen.
 
+### Terminal
+
+- Smooth scrolling. The wheel moves the history over a few frames. A touchpad moves it by pixels, and a flick runs on. The view always stops on a whole line. The setting is in Settings > Terminal, and it is on by default.
+
 ## 0.3.0 - 2026-12-29
 
 ### Links

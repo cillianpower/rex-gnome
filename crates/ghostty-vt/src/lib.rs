@@ -701,7 +701,8 @@ impl Terminal {
         }
     }
 
-    /// The matches in the viewport, as the columns they cover on each row.
+    /// The matches in the viewport and on the row below it, as the columns
+    /// they cover on each row.
     pub fn search_highlights(&self) -> Vec<Highlight> {
         if self.search.is_null() {
             return Vec::new();
@@ -735,7 +736,7 @@ impl Terminal {
                 continue;
             };
             let ((start_x, start_y), (end_x, end_y)) = span;
-            for row in start_y..=end_y.min(rows - 1) {
+            for row in start_y..=end_y.min(rows) {
                 highlights.push(Highlight {
                     row,
                     start: if row == start_y { start_x } else { 0 },
@@ -877,6 +878,19 @@ impl RenderState {
         Ok(state)
     }
 
+    /// Asks for rows below the viewport too, from the next update on. A frame
+    /// has fewer when they don't exist, as at the bottom.
+    pub fn set_rows_below(&mut self, below: u16) -> Result<()> {
+        let overscan = sys::GhosttyRenderStateOverscan { above: 0, below };
+        check(unsafe {
+            sys::ghostty_render_state_set(
+                self.raw,
+                sys::GHOSTTY_RENDER_STATE_OPT_OVERSCAN,
+                (&raw const overscan).cast::<c_void>(),
+            )
+        })
+    }
+
     /// Copies the terminal's viewport into this frame.
     pub fn update(&mut self, terminal: &mut Terminal) -> Result<()> {
         check(unsafe { sys::ghostty_render_state_update(self.raw, terminal.raw) })
@@ -1012,7 +1026,8 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
-    /// The row's position in the viewport, from 0 at the top.
+    /// The row's position in the viewport, from 0 at the top. Rows below the
+    /// viewport count on.
     pub fn y(&self) -> u16 {
         self.y
     }

@@ -18,7 +18,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 - Mouse selection, copy, paste, middle-click paste, and copy mode with Vim keys
 - Menus on a right click, and files that you drop on a terminal
 - Mouse and wheel reports to programs that ask for them
-- Scrollback, search, jumps between prompts, and resizing panes by dragging their borders
+- Scrollback, smooth scrolling, search, jumps between prompts, and resizing panes by dragging their borders
 - Key bindings from the server's `init.lua`, with hints for key sequences, and shortcuts that you record in the app
 - Command palette, Go to Anything, session picker, Activity, and a sidebar with filters for tabs and hosts
 - Tabs above or below the panes, or in a sidebar on the left or right, and a toolbar that hides
@@ -38,7 +38,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 
 | Part | Missing |
 | --- | --- |
-| Terminal drawing | Images (Kitty graphics), and smooth scrolling |
+| Terminal drawing | Images (Kitty graphics) |
 | Files | Quick Look previews of files |
 | Tabs | Picture previews of tabs |
 | Quick terminal | A key that shows it from any app |

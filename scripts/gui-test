@@ -17,10 +17,13 @@ unless REX_GNOME_BIN names a build to test.
 """
 
 import base64
+import contextlib
 import json
 import os
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -1145,6 +1148,67 @@ def test_wheel(h):
         h.xdo("click", "5")
     h.until("the wheel to scroll the pager", lambda: h.capture(session_id, block_id).startswith("10\n"))
     h.type("q")
+
+
+def test_smooth_scrolling(h):
+    """The wheel moves the history over several frames, and stops on whole rows."""
+    _, block_id = h.fresh_session("smooth-scrolling")
+
+    def setting(on):
+        h.do("client.setting.terminal.scrolling.smooth", {"value": on})
+
+    def turn(button):
+        """Turns the wheel one step. Returns the first rows that showed after it."""
+        h.xdo("click", button)
+        seen, end = [], time.time() + 0.6
+        while time.time() < end:
+            seen.append(h.pane(block_id)["first_row"])
+        return seen
+
+    h.enter("seq 300")
+    h.until("the output", lambda: "\n300\n" in h.text(block_id) + "\n")
+    pane = h.pane(block_id)
+    bottom = pane["first_row"]
+    h.xdo("mousemove", *[str(int(v)) for v in h.cell(pane, 20, 5)])
+    try:
+        setting(True)
+        seen = turn("4")
+        if seen[-1] != bottom - 3:
+            raise Failure(f"the wheel moved the view by {bottom - seen[-1]} rows, not 3")
+        if all(row == round(row) for row in seen):
+            raise Failure(f"the view was never between two rows: {sorted(set(seen))}")
+        if seen != sorted(seen, reverse=True):
+            raise Failure(f"the view went back and forth: {seen}")
+        # Steps in quick succession add up.
+        for _ in range(5):
+            h.xdo("click", "4")
+        h.until("five steps to add up", lambda: h.pane(block_id)["first_row"] == bottom - 18)
+        for _ in range(8):
+            h.xdo("click", "5")
+        h.until("the wheel to come back to the live screen", lambda: h.pane(block_id)["at_bottom"])
+
+        # Text that is picked while the view moves is the text under the pointer.
+        turn("4")
+        row = int(h.pane(block_id)["first_row"]) + 5
+        x, y = h.cell(pane, 0, 5)
+        h.click(x, y, count=2)
+        line = h.text(block_id).split("\n")[row]
+        h.until("a double click to select the word there", lambda: h.pane(block_id)["selection"] == line)
+
+        h.xdo("click", "4")
+        h.type("x")
+        h.until("typing to return to the live screen", lambda: h.pane(block_id)["at_bottom"])
+        time.sleep(0.3)
+        if not h.pane(block_id)["at_bottom"]:
+            raise Failure("the wheel went on after typing")
+        h.key("BackSpace")
+
+        setting(False)
+        seen = turn("4")
+        if set(seen) - {bottom, bottom - 3} or seen[-1] != bottom - 3:
+            raise Failure(f"with the setting off, the view moved in parts: {sorted(set(seen))}")
+    finally:
+        setting(True)
 
 
 def test_search(h):
@@ -3281,45 +3345,123 @@ def test_hidpi(h):
     h.start_app()
 
 
-def test_wayland_keyboard(h):
-    """On a Wayland display, typing and shortcuts work as they do on X."""
-    for tool in ("sway", "wtype"):
+@contextlib.contextmanager
+def wayland_app(h, label, *tools):
+    """Runs the app on a private Wayland display, and shows a new session.
+
+    Gives the path of the display's socket, the session, and its block.
+    """
+    for tool in ("sway", *tools):
         if not shutil.which(tool):
             raise Failure(f"{tool} is not installed")
-    session_id = h.rexj("new", "wayland", "--", *SHELL)["session_id"]
+    session_id = h.rexj("new", label, "--", *SHELL)["session_id"]
     block_id = h.inspect(session_id)["windows"][0]["focused_block_id"]
     h.stop_app()
 
-    # A compositor with no screen and no input devices of its own.
-    before = {name for name in os.listdir(os.environ["XDG_RUNTIME_DIR"]) if name.startswith("wayland-")}
+    # A compositor with no screen and no input devices of its own. Its socket
+    # has a directory to itself, so that no other display is taken for it.
+    runtime = os.path.join(h.dir, "wayland")
+    os.mkdir(runtime, 0o700)
     with open(os.path.join(h.dir, "sway.conf"), "w") as file:
         file.write("output HEADLESS-1 resolution 1280x800\ndefault_border none\nxwayland disable\n")
-    env = dict(os.environ, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
+    env = dict(os.environ, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman",
+               XDG_RUNTIME_DIR=runtime)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("DISPLAY", None)
     h.spawn("sway", ["sway", "-c", os.path.join(h.dir, "sway.conf")], env=env)
 
-    def new_socket():
-        found = {name for name in os.listdir(os.environ["XDG_RUNTIME_DIR"])
-                 if name.startswith("wayland-") and not name.endswith(".lock")} - before
-        return next(iter(found), None)
+    def socket_path():
+        return next((os.path.join(runtime, name) for name in os.listdir(runtime)
+                     if name.startswith("wayland-") and not name.endswith(".lock")), None)
 
-    socket = h.until("the compositor to start", new_socket)
+    display = h.until("the compositor to start", socket_path)
     try:
-        app_env = h.app_env(GDK_BACKEND="wayland", WAYLAND_DISPLAY=socket)
+        app_env = h.app_env(GDK_BACKEND="wayland", WAYLAND_DISPLAY=display)
         app_env.pop("DISPLAY", None)
         h.spawn("app", [APP], env=app_env)
         h.until("the app to connect", lambda: h.state()["hosts"][0]["state"] == "connected", timeout=15)
-        h.action("select-session", "wayland")
+        h.action("select-session", label)
         # The compositor has no keyboard until wtype brings one, so the
         # window can't be the active one yet. The pane only has to be shown.
         h.until("the pane to show its prompt",
                 lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["on_screen"], timeout=12)
+        yield display, session_id, block_id
+    finally:
+        h.stop_app()
+        h.stop("sway")
+        shutil.rmtree(runtime, ignore_errors=True)
+        h.start_app()
 
+
+class Touchpad:
+    """A touchpad on a Wayland display, through the compositor's virtual pointer.
+
+    It speaks the wire protocol itself, because no common tool sends the
+    finger scrolling of a touchpad.
+    """
+
+    FINGER = 1
+
+    def __init__(self, display):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.socket.connect(display)
+        self.socket.settimeout(5)
+        # Objects 2 and 3 are the registry and a callback after its list.
+        self._send(1, 1, struct.pack("=I", 2))
+        self._send(1, 0, struct.pack("=I", 3))
+        found, data = None, b""
+        while found is None:
+            data += self.socket.recv(65536)
+            while len(data) >= 8:
+                sender, word = struct.unpack_from("=II", data)
+                size = word >> 16
+                if len(data) < size:
+                    break
+                body, data = data[8:size], data[size:]
+                if sender == 2 and word & 0xffff == 0:
+                    name, length = struct.unpack_from("=II", body)
+                    if body[8:8 + length - 1] == b"zwlr_virtual_pointer_manager_v1":
+                        found = name
+                elif sender == 3 and found is None:
+                    raise Failure("the compositor has no virtual pointer")
+        interface = b"zwlr_virtual_pointer_manager_v1\0"
+        self._send(2, 0, struct.pack("=II", found, len(interface)) + interface.ljust(-(-len(interface) // 4) * 4, b"\0")
+                   + struct.pack("=II", 1, 4))
+        # Object 5 is the pointer, for any seat.
+        self._send(4, 0, struct.pack("=II", 0, 5))
+
+    def _send(self, target, opcode, body=b""):
+        self.socket.sendall(struct.pack("=II", target, (8 + len(body)) << 16 | opcode) + body)
+
+    @staticmethod
+    def _now():
+        return int(time.monotonic() * 1000) & 0xffffffff
+
+    def move(self, x, y, width, height):
+        """Puts the pointer at a place on a screen of a size."""
+        self._send(5, 1, struct.pack("=5I", self._now(), int(x), int(y), width, height))
+        self._send(5, 4)
+
+    def scroll(self, pixels):
+        """Two fingers move by some pixels."""
+        self._send(5, 5, struct.pack("=I", self.FINGER))
+        self._send(5, 3, struct.pack("=IIi", self._now(), 0, round(pixels * 256)))
+        self._send(5, 4)
+
+    def lift(self):
+        """The fingers leave the touchpad."""
+        self._send(5, 5, struct.pack("=I", self.FINGER))
+        self._send(5, 6, struct.pack("=II", self._now(), 0))
+        self._send(5, 4)
+
+
+def test_wayland_keyboard(h):
+    """On a Wayland display, typing and shortcuts work as they do on X."""
+    with wayland_app(h, "wayland", "wtype") as (display, session_id, block_id):
         def wtype(*args):
             # wtype brings its own keyboard. The pause lets the compositor
             # give the window that keyboard's focus before the first key.
-            subprocess.run(["wtype", "-s", "250", *args], env=dict(os.environ, WAYLAND_DISPLAY=socket),
+            subprocess.run(["wtype", "-s", "250", *args], env=dict(os.environ, WAYLAND_DISPLAY=display),
                            check=True, timeout=15)
             time.sleep(0.1)
 
@@ -3352,10 +3494,63 @@ def test_wayland_keyboard(h):
         wtype("-k", "Return")
         h.until("a command chosen in the palette to run", lambda: len(h.blocks(session_id)[0]) == 2)
         h.shot("wayland")
-    finally:
-        h.stop_app()
-        h.stop("sway")
-        h.start_app()
+
+
+def test_touchpad(h):
+    """A touchpad scrolls the history by pixels, and a flick runs on to a whole row."""
+    with wayland_app(h, "touchpad") as (display, _, block_id):
+        def first_row():
+            return h.pane(block_id)["first_row"]
+
+        def rest():
+            """The first row, once the view stops moving."""
+            last = [None]
+
+            def still():
+                row, last[0] = last[0], first_row()
+                return row == last[0] and (row,)
+            return h.until("the view to stop", still)[0]
+
+        h.rex("send", "--submit", "-b", block_id, "seq 500")
+        h.until("the output", lambda: "\n500\n" in h.text(block_id) + "\n" and h.pane(block_id)["at_bottom"])
+        bottom = rest()
+        pane = h.pane(block_id)
+        x, y, width, height = pane["bounds"]
+        # It stays plugged in until the app quits. GTK 4.24 crashes when its only
+        # pointer goes away while an event of that pointer waits.
+        touchpad = Touchpad(display)
+        touchpad.move(x + width / 2, y + height / 2, 1280, 800)
+        time.sleep(0.2)
+        # The view follows the fingers, and stops between rows with them.
+        for _ in range(10):
+            touchpad.scroll(-pane["cell_height"] / 10)
+            time.sleep(0.02)
+        # The protocol rounds the pixels, so the place is not exact.
+        part = rest()
+        if abs(part - (bottom - 2.5)) > 0.05:
+            raise Failure(f"the fingers moved the view by {bottom - part} rows, not 2.5")
+        h.shot("touchpad")
+        time.sleep(0.4)
+        if first_row() != part:
+            raise Failure("the view moved while the fingers rested")
+        touchpad.lift()
+        h.until("the view to settle on a whole row", lambda: first_row() in (bottom - 2, bottom - 3))
+
+        before = rest()
+        for _ in range(10):
+            touchpad.scroll(-20)
+            time.sleep(0.012)
+        touchpad.lift()
+        fingers = 10 * 20 * 2.5 / pane["cell_height"]
+        after = rest()
+        if after != round(after) or before - after < fingers + 5:
+            raise Failure(f"a flick went from row {before} to row {after}, and the fingers {fingers:.1f} rows")
+
+        for _ in range(60):
+            touchpad.scroll(60)
+            time.sleep(0.005)
+        touchpad.lift()
+        h.until("the live screen to be the end", lambda: h.pane(block_id)["at_bottom"] and first_row() == bottom)
 
 
 def test_new_tab_without_session(h):
@@ -3428,6 +3623,7 @@ TESTS = [
     ("selection", test_selection),
     ("mouse-reporting", test_mouse_reporting),
     ("wheel", test_wheel),
+    ("smooth-scrolling", test_smooth_scrolling),
     ("search", test_search),
     ("search-follows-output", test_search_follows_output),
     ("program-copy", test_program_copy),
@@ -3462,6 +3658,7 @@ TESTS = [
     ("network-hosts", test_network_hosts),
     ("hidpi", test_hidpi),
     ("wayland-keyboard", test_wayland_keyboard),
+    ("touchpad", test_touchpad),
     ("new-tab-without-session", test_new_tab_without_session),
     # Last, because it restarts the server.
     ("reconnect", test_reconnect),

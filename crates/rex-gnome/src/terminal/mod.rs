@@ -8,6 +8,7 @@
 
 mod boxdraw;
 pub mod copy_mode;
+mod scrolling;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use rex_protocol::types::KeyEvent;
 use crate::keys;
 use crate::theme::TerminalTheme;
 use copy_mode::{CopyMode, FindChar, SelectKind};
+use scrolling::Glide;
 
 /// How fast the cursor blinks when a program asks for a blinking cursor
 /// and the settings have none.
@@ -136,6 +138,8 @@ pub struct Options {
     pub copy_on_select: bool,
     /// Whether Ctrl+click opens links.
     pub open_links: bool,
+    /// Whether the history scrolls by pixels, not by whole lines.
+    pub smooth_scrolling: bool,
 }
 
 impl Default for Options {
@@ -161,6 +165,7 @@ impl Default for Options {
             selection_background: SelectionColor::Theme,
             copy_on_select: false,
             open_links: false,
+            smooth_scrolling: false,
         }
     }
 }
@@ -226,6 +231,14 @@ const RESIZE_DELAY: Duration = Duration::from_millis(40);
 
 /// Lines one notch of a mouse wheel scrolls.
 const WHEEL_LINES: f64 = 3.0;
+
+/// How far smooth scrolling moves for each pixel that a touchpad reports.
+/// GTK's own scrolled views use the same factor.
+const TOUCHPAD_SPEED: f64 = 2.5;
+
+/// How long a wheel with fine steps must rest before the view moves on to a
+/// whole row.
+const WHEEL_REST: Duration = Duration::from_millis(150);
 
 /// The width the selection gesture is told a cell has. Real cells are a
 /// fraction of a pixel wide, so pointer positions are scaled to this instead.
@@ -355,6 +368,17 @@ fn is_simple(text: &str) -> bool {
     text.len() == 1 && matches!(text.as_bytes()[0], 0x21..=0x7e)
 }
 
+/// What a frame shows over its rows.
+struct Over<'a> {
+    theme: &'a TerminalTheme,
+    colors: &'a ghostty_vt::Colors,
+    cursor: ghostty_vt::Cursor,
+    /// The cell under the cursor.
+    cursor_cell: Option<CellData>,
+    /// How far the rows are above their places.
+    shift: f32,
+}
+
 mod imp {
     use super::*;
 
@@ -383,7 +407,16 @@ mod imp {
         pub focused: Cell<bool>,
         pub blink_on: Cell<bool>,
         pub blink_timer: RefCell<Option<glib::SourceId>>,
+        /// The part of a line that whole-line scrolling has yet to move.
         pub scroll_remainder: Cell<f64>,
+        /// How much of the viewport's first row smooth scrolling has moved
+        /// out of view, from 0 up to 1.
+        pub scroll_part: Cell<f64>,
+        glide: Cell<Option<Glide>>,
+        /// Whether a tick callback moves the glide on.
+        gliding: Cell<bool>,
+        /// When the wheel last turned, in microseconds.
+        wheel_turned: Cell<i64>,
         pub exit_code: Cell<Option<i64>>,
         /// Where a press began, and with which button.
         pub press: Cell<Option<(f64, f64, u32)>>,
@@ -515,7 +548,20 @@ mod imp {
             ));
             widget.add_controller(motion);
 
-            let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+            let scroll = gtk::EventControllerScroll::new(
+                gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::KINETIC,
+            );
+            // Fingers on the touchpad stop a view that runs on.
+            scroll.connect_scroll_begin(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| this.glide.set(None)
+            ));
+            scroll.connect_decelerate(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |controller, _, speed| this.let_go(controller, speed)
+            ));
             scroll.connect_scroll(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
@@ -729,12 +775,14 @@ mod imp {
                 return glib::Propagation::Proceed;
             };
             // Typing returns the view to the live screen.
-            if !event.is_modifier()
-                && let Some(terminal) = self.terminal.borrow_mut().as_mut()
-                && !terminal.viewport_at_bottom()
-            {
-                terminal.scroll(Scroll::Bottom);
-                self.obj().queue_draw();
+            if !event.is_modifier() {
+                self.stop_scrolling();
+                if let Some(terminal) = self.terminal.borrow_mut().as_mut()
+                    && !terminal.viewport_at_bottom()
+                {
+                    terminal.scroll(Scroll::Bottom);
+                    self.obj().queue_draw();
+                }
             }
 
             let action = if self.held_key.replace(Some(event.keycode())) == Some(event.keycode()) {
@@ -837,7 +885,7 @@ mod imp {
                 .map_or((1, 1), |terminal| (terminal.cols().max(1), terminal.rows().max(1)));
             let options = self.options.get();
             let column = ((x as f32 - options.padding_x) / metrics.cell_width).floor();
-            let row = ((y as f32 - options.padding_y) / metrics.cell_height).floor();
+            let row = ((y as f32 - options.padding_y + self.scroll_shift()) / metrics.cell_height).floor();
             (
                 column.clamp(0.0, f32::from(cols - 1)) as u16,
                 row.clamp(0.0, f32::from(rows - 1)) as u16,
@@ -895,6 +943,8 @@ mod imp {
             let state = gesture.current_event_state();
             self.press.set(Some((x, y, button)));
             self.selecting.set(false);
+            // What was pressed stays under the pointer.
+            self.glide.set(None);
 
             if self.reports_mouse(state) {
                 self.send_mouse("press", button_name(button), x, y, state);
@@ -980,6 +1030,7 @@ mod imp {
             };
             let (x, y) = (start_x + dx, start_y + dy);
             let state = gesture.current_event_state();
+            self.settle();
             if self.selecting.replace(false) {
                 let pointer = self.pointer_at(x, y);
                 let text = self.terminal.borrow_mut().as_mut().and_then(|terminal| {
@@ -1012,8 +1063,8 @@ mod imp {
         }
 
         fn scrolled(&self, controller: &gtk::EventControllerScroll, dx: f64, dy: f64) -> glib::Propagation {
-            let mut terminal = self.terminal.borrow_mut();
-            let Some(terminal) = terminal.as_mut() else {
+            let mut borrowed = self.terminal.borrow_mut();
+            let Some(terminal) = borrowed.as_mut() else {
                 return glib::Propagation::Proceed;
             };
             let pixels = controller.unit() == gdk::ScrollUnit::Surface;
@@ -1029,6 +1080,18 @@ mod imp {
                         row,
                         mods: keys::mods_string(controller.current_event_state()),
                     });
+                }
+                return glib::Propagation::Stop;
+            }
+            if self.options.get().smooth_scrolling && !terminal.alternate_screen() && (pixels || self.animates()) {
+                drop(borrowed);
+                if pixels {
+                    // The view follows the fingers.
+                    self.glide.set(None);
+                    self.move_view(dy * self.rows_per_unit(controller));
+                } else {
+                    self.wheel_turned.set(glib::monotonic_time());
+                    self.glide_by(dy * self.rows_per_unit(controller));
                 }
                 return glib::Propagation::Stop;
             }
@@ -1060,12 +1123,146 @@ mod imp {
             glib::Propagation::Stop
         }
 
+        /// The rows that smooth scrolling moves for a delta of 1.
+        fn rows_per_unit(&self, controller: &gtk::EventControllerScroll) -> f64 {
+            if controller.unit() == gdk::ScrollUnit::Surface {
+                TOUCHPAD_SPEED / f64::from(self.metrics().cell_height)
+            } else {
+                WHEEL_LINES
+            }
+        }
+
+        /// The fingers left the touchpad, at a speed in deltas a second.
+        fn let_go(&self, controller: &gtk::EventControllerScroll, speed: f64) {
+            let scrolls = self
+                .terminal
+                .borrow()
+                .as_ref()
+                .is_some_and(|terminal| !terminal.mouse_tracking() && !terminal.alternate_screen());
+            if scrolls && self.options.get().smooth_scrolling {
+                let speed = speed * self.rows_per_unit(controller);
+                self.start_glide(Glide::coast(self.scroll_part.get(), speed));
+            }
+        }
+
+        fn animates(&self) -> bool {
+            self.obj().settings().is_gtk_enable_animations()
+        }
+
+        /// Moves the view by some rows, over a few frames.
+        pub fn glide_by(&self, rows: f64) {
+            match self.glide.get().filter(|glide| !glide.is_coasting()) {
+                Some(mut glide) => {
+                    glide.add(rows);
+                    self.start_glide(glide);
+                }
+                None => self.start_glide(Glide::by(rows)),
+            }
+        }
+
+        /// Moves a view that rests between two rows to the nearest one.
+        fn settle(&self) {
+            if self.scroll_part.get() != 0.0 {
+                self.start_glide(Glide::settle(self.scroll_part.get()));
+            }
+        }
+
+        fn start_glide(&self, glide: Glide) {
+            self.glide.set(Some(glide));
+            if !self.gliding.replace(true) {
+                self.obj()
+                    .add_tick_callback(|widget, clock| widget.imp().glide_on(clock.frame_time()));
+            }
+        }
+
+        /// Moves the glide on by a frame.
+        fn glide_on(&self, now: i64) -> glib::ControlFlow {
+            let next = self.glide.get().and_then(|mut glide| {
+                let inside = self.move_view(glide.step(now));
+                let part = self.scroll_part.get();
+                if !inside || (glide.has_arrived() && part == 0.0) {
+                    None
+                } else if !glide.has_arrived() || now - self.wheel_turned.get() < WHEEL_REST.as_micros() as i64 {
+                    Some(glide)
+                } else {
+                    Some(Glide::settle(part))
+                }
+            });
+            self.glide.set(next);
+            if next.is_some() {
+                return glib::ControlFlow::Continue;
+            }
+            self.gliding.set(false);
+            glib::ControlFlow::Break
+        }
+
+        /// Ends smooth scrolling where the viewport is, before something
+        /// else moves the viewport.
+        pub fn stop_scrolling(&self) {
+            self.glide.set(None);
+            if self.scroll_part.replace(0.0) != 0.0 {
+                self.obj().queue_draw();
+            }
+        }
+
+        /// Moves the view by rows and parts of rows. Returns false at the
+        /// end of the history.
+        fn move_view(&self, rows: f64) -> bool {
+            let mut terminal = self.terminal.borrow_mut();
+            let Some(terminal) = terminal.as_mut() else {
+                return false;
+            };
+            let bar = terminal.scrollbar();
+            let bottom = bar.total.saturating_sub(bar.len) as f64;
+            let from = if terminal.viewport_at_bottom() {
+                bottom
+            } else {
+                bar.offset as f64 + self.scroll_part.get()
+            };
+            let mut to = from + rows;
+            // Sums of parts miss a whole row by a hair.
+            if (to - to.round()).abs() < 1e-6 {
+                to = to.round();
+            }
+            let inside = to > 0.0 && to < bottom;
+            let to = to.clamp(0.0, bottom);
+            let row = to.floor();
+            self.scroll_part.set(to - row);
+            if row >= bottom {
+                terminal.scroll(Scroll::Bottom);
+            } else if row as u64 != bar.offset || from >= bottom {
+                terminal.scroll(Scroll::Row(row as usize));
+            }
+            if to != from {
+                self.obj().queue_draw();
+            }
+            inside
+        }
+
+        /// How far the rows are drawn above their places, in pixels.
+        pub fn scroll_shift(&self) -> f32 {
+            let part = self.scroll_part.get();
+            // A program can clear the history under a scrolled view, which
+            // leaves the viewport at the bottom.
+            if part == 0.0 || self.terminal.borrow().as_ref().is_none_or(Terminal::viewport_at_bottom) {
+                return 0.0;
+            }
+            // Whole pixels of the screen, so that text stays sharp.
+            let scale = self
+                .obj()
+                .native()
+                .and_then(|native| native.surface())
+                .map_or(1.0, |surface| surface.scale());
+            ((part * f64::from(self.metrics().cell_height) * scale).round() / scale) as f32
+        }
+
         /// Applies one part of the block's data stream.
         pub fn apply(&self, item: TerminalItem) {
             match item {
                 TerminalItem::Snapshot(snapshot) => match Terminal::from_snapshot(&snapshot) {
                     Ok(terminal) => {
                         self.terminal.replace(Some(terminal));
+                        self.stop_scrolling();
                         self.row_cache.borrow_mut().clear();
                         self.exit_code.set(None);
                     }
@@ -1101,6 +1298,7 @@ mod imp {
             let widget = self.obj();
             let (width, height) = (widget.width() as f32, widget.height() as f32);
             let theme = self.theme();
+            let shift = self.scroll_shift();
 
             let mut terminal = self.terminal.borrow_mut();
             let Some(terminal) = terminal.as_mut() else {
@@ -1115,7 +1313,11 @@ mod imp {
             };
             let mut render = self.render.borrow_mut();
             if render.is_none() {
-                *render = RenderState::new().ok();
+                // The row below the viewport shows in part while the view is
+                // between two rows.
+                *render = RenderState::new()
+                    .and_then(|mut render| render.set_rows_below(1).map(|()| render))
+                    .ok();
             }
             let Some(render) = render.as_mut() else {
                 return;
@@ -1129,7 +1331,7 @@ mod imp {
             let options = self.options.get();
             let (padding_x, padding_y) = (options.padding_x, options.padding_y);
             let colors = render.colors();
-            let cursor = render.cursor();
+            let mut cursor = render.cursor();
             let extend = match options.padding_color {
                 PaddingColor::Off => false,
                 PaddingColor::Automatic => terminal.alternate_screen(),
@@ -1162,6 +1364,14 @@ mod imp {
             if render.dirty() == Dirty::Full {
                 cache.clear();
             }
+            let bar = terminal.scrollbar();
+            if shift > 0.0 && cursor.position.is_none() {
+                // The frame has no cursor for the row below the viewport.
+                let point = terminal.cursor_point();
+                if u64::from(point.y) == bar.offset + bar.len {
+                    cursor.position = Some((point.x, grid_rows));
+                }
+            }
             let cursor_row = cursor.position.map(|(_, y)| y);
             let highlights = terminal.search_highlights();
             // A found match is marked in the theme's yellow, and the one
@@ -1172,7 +1382,13 @@ mod imp {
             let context = widget.pango_context();
             let font = self.font.borrow();
 
+            // The rows of the grid, and what is above and below them.
+            let mut rows: Vec<(f32, RowDraw)> = Vec::with_capacity(usize::from(grid_rows) + 1);
+            let (mut above, mut below) = (None, None);
             render.for_each_row(|row| {
+                if row.y() >= grid_rows && shift == 0.0 {
+                    return;
+                }
                 let id = row.id();
                 let is_cursor_row = cursor_row == Some(row.y());
                 // The cursor's row is always redrawn, to read the cell under
@@ -1251,36 +1467,12 @@ mod imp {
                         drawn
                     }
                 };
-                let top = padding_y + f32::from(row.y()) * metrics.cell_height;
-                if extend {
-                    // The cells at the grid's edge color the space beside
-                    // them, and the first and last rows the space above
-                    // and below.
-                    let grid_right = padding_x + f32::from(grid_columns) * metrics.cell_width;
-                    let fill = |color: Option<Rgb>, x: f32, y: f32, width: f32, height: f32| {
-                        if let Some(color) = color
-                            && width > 0.0
-                            && height > 0.0
-                        {
-                            snapshot.append_color(&rgba(color, 1.0), &graphene::Rect::new(x, y, width, height));
-                        }
-                    };
-                    fill(drawn.left, 0.0, top, padding_x, metrics.cell_height);
-                    fill(drawn.right, grid_right, top, width - grid_right, metrics.cell_height);
-                    if row.y() == 0 {
-                        fill(drawn.uniform, 0.0, 0.0, width, padding_y);
-                    }
-                    if row.y() + 1 == grid_rows {
-                        let bottom = top + metrics.cell_height;
-                        fill(drawn.uniform, 0.0, bottom, width, height - bottom);
-                    }
+                let top = padding_y - shift + f32::from(row.y()) * metrics.cell_height;
+                if row.y() == 0 {
+                    above = drawn.uniform;
                 }
-                if let Some(node) = &drawn.node {
-                    snapshot.save();
-                    snapshot.translate(&graphene::Point::new(padding_x, top));
-                    snapshot.append_node(node);
-                    snapshot.restore();
-                }
+                below = drawn.uniform;
+                rows.push((top, drawn.clone()));
                 // Don't keep a row drawn with matches: it would outlive them.
                 if row_highlights.is_empty() {
                     next_cache.insert(id, drawn);
@@ -1289,11 +1481,80 @@ mod imp {
             *cache = next_cache;
             render.mark_clean();
 
+            let grid_right = padding_x + f32::from(grid_columns) * metrics.cell_width;
+            let grid_height = f32::from(grid_rows) * metrics.cell_height;
+            let fill = |color: Option<Rgb>, x: f32, y: f32, width: f32, height: f32| {
+                if let Some(color) = color
+                    && width > 0.0
+                    && height > 0.0
+                {
+                    snapshot.append_color(&rgba(color, 1.0), &graphene::Rect::new(x, y, width, height));
+                }
+            };
+            if extend {
+                // The first and last rows color the space above and below
+                // the grid.
+                let bottom = padding_y + grid_height;
+                fill(above, 0.0, 0.0, width, padding_y);
+                fill(below, 0.0, bottom, width, height - bottom);
+            }
+            // Between two rows, the first and last ones show in part.
+            if shift > 0.0 {
+                snapshot.push_clip(&graphene::Rect::new(0.0, padding_y, width, grid_height));
+            }
+            for (top, drawn) in &rows {
+                if extend {
+                    // The cells at the grid's edge color the space beside
+                    // them.
+                    fill(drawn.left, 0.0, *top, padding_x, metrics.cell_height);
+                    fill(drawn.right, grid_right, *top, width - grid_right, metrics.cell_height);
+                }
+                if let Some(node) = &drawn.node {
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(padding_x, *top));
+                    snapshot.append_node(node);
+                    snapshot.restore();
+                }
+            }
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(0.0, -shift));
+            self.draw_over(
+                snapshot,
+                terminal,
+                &Over {
+                    theme: &theme,
+                    colors: &colors,
+                    cursor,
+                    cursor_cell,
+                    shift,
+                },
+            );
+            snapshot.restore();
+            if shift > 0.0 {
+                snapshot.pop();
+            }
+        }
+
+        /// Draws what goes over the rows: copy mode's cursor, the text an
+        /// input method composes, or the terminal's cursor.
+        fn draw_over(&self, snapshot: &gtk::Snapshot, terminal: &Terminal, over: &Over<'_>) {
+            let Over {
+                theme,
+                colors,
+                cursor,
+                cursor_cell,
+                shift,
+            } = over;
+            let metrics = self.metrics();
+            let options = self.options.get();
+            let (padding_x, padding_y) = (options.padding_x, options.padding_y);
+
             // Copy mode draws its own cursor, wherever it is in the history.
             if let Some(copy) = self.copy.borrow().as_ref() {
                 let bar = terminal.scrollbar();
                 let y = u64::from(copy.cursor.y);
-                if y >= bar.offset && y < bar.offset + bar.len {
+                let shown = bar.len + u64::from(*shift > 0.0);
+                if y >= bar.offset && y < bar.offset + shown {
                     let rect = graphene::Rect::new(
                         padding_x + f32::from(copy.cursor.x) * metrics.cell_width,
                         padding_y + (y - bar.offset) as f32 * metrics.cell_height,
@@ -1309,7 +1570,7 @@ mod imp {
             if let Some((x, y)) = cursor.position {
                 self.place_im_cursor(&graphene::Rect::new(
                     padding_x + f32::from(x) * metrics.cell_width,
-                    padding_y + f32::from(y) * metrics.cell_height,
+                    padding_y - shift + f32::from(y) * metrics.cell_height,
                     metrics.cell_width,
                     metrics.cell_height,
                 ));
@@ -1710,6 +1971,9 @@ impl TerminalView {
         } else {
             self.imp().row_cache.borrow_mut().clear();
         }
+        if !options.smooth_scrolling {
+            self.imp().stop_scrolling();
+        }
         if previous.cursor_blink != options.cursor_blink {
             self.imp().restart_blink();
         }
@@ -1773,6 +2037,7 @@ impl TerminalView {
     }
 
     fn search_changed(&self) {
+        self.imp().stop_scrolling();
         self.imp().row_cache.borrow_mut().clear();
         self.queue_draw();
     }
@@ -1790,6 +2055,18 @@ impl TerminalView {
     pub fn cell_size(&self) -> (f32, f32) {
         let metrics = self.imp().metrics();
         (metrics.cell_width, metrics.cell_height)
+    }
+
+    /// The first row in view, counted from the start of the history. Smooth
+    /// scrolling can stop between two rows.
+    pub fn first_row(&self) -> f64 {
+        let imp = self.imp();
+        let offset = imp
+            .terminal
+            .borrow()
+            .as_ref()
+            .map_or(0, |terminal| terminal.scrollbar().offset);
+        offset as f64 + imp.scroll_part.get()
     }
 
     /// Whether the view shows the live screen, not the history.
@@ -1824,6 +2101,15 @@ impl TerminalView {
 
     /// Scrolls the view, as the scrolling actions do.
     pub fn scroll(&self, scroll: Scroll) {
+        let imp = self.imp();
+        if let Scroll::Delta(rows) = scroll
+            && imp.options.get().smooth_scrolling
+            && self.settings().is_gtk_enable_animations()
+        {
+            imp.glide_by(rows as f64);
+            return;
+        }
+        imp.stop_scrolling();
         if let Some(terminal) = self.imp().terminal.borrow_mut().as_mut() {
             terminal.scroll(scroll);
         }

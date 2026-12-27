@@ -254,6 +254,11 @@ const SECTIONS: &[Section] = &[
                 entries: &[Setting("terminal.keyboard.sequence_hints")],
             },
             Group {
+                title: "Scrolling",
+                description: "",
+                entries: &[Setting("terminal.scrolling.smooth")],
+            },
+            Group {
                 title: "Selection",
                 description: "",
                 entries: &[

@@ -218,6 +218,8 @@ pub struct Settings {
     pub key_hints: bool,
     /// Whether Ctrl+click opens links.
     pub open_links: bool,
+    /// Whether terminals scroll by pixels, not by whole lines.
+    pub smooth_scrolling: bool,
     /// What happens to a link that opens another app: `ask`, `always`, or
     /// `never`.
     pub custom_schemes: String,
@@ -323,6 +325,7 @@ impl Default for Settings {
             cursor_force: false,
             key_hints: true,
             open_links: true,
+            smooth_scrolling: true,
             custom_schemes: "ask".to_owned(),
             recent_paths: true,
             prefer_generated_titles: true,
@@ -1118,6 +1121,14 @@ pub static DEFS: &[SettingDef] = &[
         &[("ask", "Ask"), ("always", "Always Open"), ("never", "Never Open")]
     ),
     flag!(
+        "terminal.scrolling.smooth",
+        "Smooth Scrolling",
+        "Scroll by pixels, not by whole lines.",
+        TERMINAL,
+        "smooth-scrolling",
+        smooth_scrolling
+    ),
+    flag!(
         "terminal.path_browser.recent_paths",
         "Show Recently Used Paths",
         "Insert Path lists the paths you chose before first.",
@@ -1618,6 +1629,7 @@ mod tests {
             cursor_style: "bar".to_owned(),
             cursor_blink: "fast".to_owned(),
             open_links: false,
+            smooth_scrolling: false,
             close_empty_sessions: false,
             toolbar_layout: "right".to_owned(),
             tab_icon_count: 5.0,

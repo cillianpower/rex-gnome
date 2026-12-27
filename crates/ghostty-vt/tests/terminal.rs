@@ -149,6 +149,35 @@ fn scrolls_through_history() {
 }
 
 #[test]
+fn reads_the_row_below_the_viewport() {
+    let mut terminal = Terminal::new(10, 3).unwrap();
+    for line in 0..10 {
+        terminal.write(format!("line{line}\r\n").as_bytes());
+    }
+    let mut state = RenderState::new().unwrap();
+    state.set_rows_below(1).unwrap();
+    let mut rows = |terminal: &mut Terminal| {
+        state.update(terminal).unwrap();
+        let mut rows = Vec::new();
+        state.for_each_row(|row| {
+            let mut text = String::new();
+            row.for_each_cell(|cell| {
+                cell.push_text(&mut text);
+            });
+            rows.push((row.y(), text.trim_end().to_owned()));
+        });
+        assert_eq!(state.rows(), 3);
+        rows
+    };
+    // Nothing is below the live screen.
+    assert_eq!(rows(&mut terminal).len(), 3);
+    terminal.scroll(Scroll::Top);
+    let rows = rows(&mut terminal);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3], (3, "line3".to_owned()));
+}
+
+#[test]
 fn restores_a_rex_snapshot() {
     let mut terminal = Terminal::from_snapshot(SHELL_SNAPSHOT).unwrap();
     assert_eq!((terminal.cols(), terminal.rows()), (80, 24));
@@ -351,4 +380,27 @@ fn jumps_between_prompts_and_reads_links() {
     terminal.write(b"see \x1b]8;;https://example.com/a\x1b\\here\x1b]8;;\x1b\\ now");
     assert_eq!(terminal.hyperlink_at(5, 0).as_deref(), Some("https://example.com/a"));
     assert_eq!(terminal.hyperlink_at(1, 0), None);
+}
+
+#[test]
+fn highlights_matches_where_the_view_scrolls() {
+    let mut terminal = Terminal::new(20, 3).unwrap();
+    for line in 0..2000 {
+        terminal.write(format!("line{line}\r\n").as_bytes());
+    }
+    assert!(terminal.search("line") > 0);
+    let rows = |terminal: &Terminal| {
+        let mut rows: Vec<u16> = terminal
+            .search_highlights()
+            .iter()
+            .map(|highlight| highlight.row)
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    terminal.scroll(Scroll::Row(100));
+    // The row below the viewport counts too.
+    assert_eq!(rows(&terminal), [0, 1, 2, 3]);
+    terminal.scroll(Scroll::Delta(1));
+    assert_eq!(rows(&terminal), [0, 1, 2, 3]);
 }

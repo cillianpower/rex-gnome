@@ -1053,6 +1053,7 @@ impl App {
             selection_background: SelectionColor::parse(&settings.selection_background),
             copy_on_select: settings.copy_on_select,
             open_links: settings.open_links,
+            smooth_scrolling: settings.smooth_scrolling,
         }
     }
 
@@ -3007,6 +3008,7 @@ impl App {
                     "cell_width": cell_width,
                     "cell_height": cell_height,
                     "at_bottom": pane.terminal.at_bottom(),
+                    "first_row": pane.terminal.first_row(),
                     "find_status": pane.find_status(),
                     "block_id": pane.block_id,
                     "focused": pane.is_focused(),
