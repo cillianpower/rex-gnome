@@ -265,6 +265,8 @@ pub enum Input {
 /// What the widget asks of its owner.
 pub struct Handlers {
     pub input: Box<dyn Fn(Input)>,
+    /// A key press was sent. The owner can feed the widget its echo now.
+    pub key_sent: Box<dyn Fn()>,
     /// The widget has room for this many columns and rows, with cells this
     /// many pixels wide and high.
     pub resize: Box<dyn Fn(u16, u16, u32, u32)>,
@@ -747,12 +749,16 @@ mod imp {
             if filtered {
                 // The input method took the key. If it committed text, the
                 // commit handler sent the key. Otherwise it is composing.
+                if !uncommitted {
+                    (handlers.key_sent)();
+                }
                 return glib::Propagation::Stop;
             }
             if uncommitted {
                 (handlers.input)(Input::Key(keys::key_event(&event, action, None)));
             }
             self.restart_blink();
+            (handlers.key_sent)();
             glib::Propagation::Stop
         }
 

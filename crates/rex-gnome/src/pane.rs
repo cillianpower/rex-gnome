@@ -1,8 +1,10 @@
 //! A pane: one block's header and terminal, and the stream that feeds it.
 
 use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::rc::Rc;
-use std::time::Duration;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -21,6 +23,35 @@ const RETRY_MAX: Duration = Duration::from_secs(10);
 /// The data connection REJECT reason for a client that already has a
 /// connection to the block. It clears once the old connection is gone.
 const REJECT_ALREADY_CONNECTED: u8 = 0x02;
+
+/// How long a key press may wait for its echo. An echo that takes longer is
+/// drawn when it comes.
+const ECHO_WAIT: Duration = Duration::from_millis(3);
+
+/// The data stream that is open now. Its task reads it, and so does a key
+/// press that waits for its echo.
+#[derive(Default)]
+struct OpenStream {
+    stream: Option<DataStream>,
+    /// An event that a key press read and left to the task.
+    held: Option<DataEvent>,
+    /// Wakes the task.
+    task: Option<Waker>,
+}
+
+impl OpenStream {
+    /// The next event, for the task.
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Option<DataEvent>> {
+        self.task = Some(context.waker().clone());
+        if let Some(event) = self.held.take() {
+            return Poll::Ready(Some(event));
+        }
+        match &mut self.stream {
+            Some(stream) => stream.events.poll_recv(context),
+            None => Poll::Ready(None),
+        }
+    }
+}
 
 /// What a pane's header buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +99,11 @@ pub struct Pane {
     /// While the find bar searches for copy mode: whether it goes back.
     copy_search: Cell<Option<bool>>,
     stream: RefCell<Option<glib::JoinHandle<()>>>,
+    open_stream: Rc<RefCell<OpenStream>>,
+    /// When the last key press was sent, until output follows it.
+    key_sent: Cell<Option<Instant>>,
+    /// Whether output followed the last key press within `ECHO_WAIT`.
+    quick_echo: Cell<bool>,
 }
 
 impl Pane {
@@ -192,6 +228,9 @@ impl Pane {
             focused: Cell::new(false),
             copy_search: Cell::new(None),
             stream: RefCell::new(None),
+            open_stream: Rc::default(),
+            key_sent: Cell::new(None),
+            quick_echo: Cell::new(false),
         });
 
         let weak = Rc::downgrade(&pane);
@@ -521,6 +560,60 @@ impl Pane {
         self.focused.get()
     }
 
+    /// Gives the terminal the next bytes of the stream. Returns false when
+    /// the stream is damaged and a new one must be started.
+    fn take_output(&self, bytes: &[u8]) -> bool {
+        if let Some(sent) = self.key_sent.take() {
+            self.quick_echo.set(sent.elapsed() <= ECHO_WAIT);
+        }
+        if !self.terminal.feed(bytes) {
+            return false;
+        }
+        self.update_exited();
+        // New output can add matches to a search.
+        if self.is_finding() {
+            self.show_find_position(self.terminal.search_position());
+        }
+        true
+    }
+
+    /// After a key press, waits a moment for the program to answer it.
+    ///
+    /// GTK runs the frame clock once right after a key press, and counts that
+    /// as a frame. So a redraw that is asked for later, even half a
+    /// millisecond later, waits for up to one and a half refreshes of the
+    /// screen. An echo from this machine is quick enough to be drawn at once.
+    ///
+    /// It waits only when the last key press was answered in time, so a
+    /// remote host or a slow program holds nothing up.
+    pub fn wait_for_echo(&self) {
+        // The key press before this one got no answer.
+        let unanswered = self.key_sent.replace(Some(Instant::now())).is_some();
+        if unanswered {
+            self.quick_echo.set(false);
+        }
+        if !self.quick_echo.get() {
+            return;
+        }
+        let event = match &mut self.open_stream.borrow_mut().stream {
+            Some(stream) => stream.recv_within(ECHO_WAIT),
+            None => return,
+        };
+        let left = match event {
+            Some(DataEvent::Bytes(bytes)) if self.take_output(&bytes) => None,
+            Some(DataEvent::Bytes(_)) => Some(DataEvent::Closed(CloseReason::ReconnectRequired(
+                "the terminal stream is damaged".to_owned(),
+            ))),
+            other => other,
+        };
+        let mut open = self.open_stream.borrow_mut();
+        open.held = left;
+        // The wait took the task's place in the queue.
+        if let Some(task) = &open.task {
+            task.wake_by_ref();
+        }
+    }
+
     /// Starts the block's data stream, and keeps it going until the pane is
     /// dropped or the block closes.
     pub fn start_stream(self: &Rc<Self>, host: &Rc<Host>) {
@@ -529,6 +622,7 @@ impl Pane {
         let pane = Rc::downgrade(self);
         let session_id = self.session_id.clone();
         let block_id = self.block_id.clone();
+        let open_stream = self.open_stream.clone();
         let task = glib::spawn_future_local(async move {
             let mut delay = RETRY_MIN;
             loop {
@@ -563,24 +657,25 @@ impl Pane {
                     glib::timeout_future(RETRY_MIN).await;
                     continue;
                 };
-                let mut stream = runtime::enter(|| DataStream::open(endpoint, &ticket.ticket, TERMINAL_SUBPROTOCOL));
+                let stream = runtime::enter(|| DataStream::open(endpoint, &ticket.ticket, TERMINAL_SUBPROTOCOL));
+                open_stream.replace(OpenStream {
+                    stream: Some(stream),
+                    ..OpenStream::default()
+                });
                 loop {
-                    match stream.events.recv().await {
+                    let event = poll_fn(|context| open_stream.borrow_mut().poll(context)).await;
+                    match event {
                         Some(DataEvent::Started { nonce }) => {
                             delay = RETRY_MIN;
                             terminal.begin_stream(nonce);
                         }
                         Some(DataEvent::Bytes(bytes)) => {
-                            if !terminal.feed(&bytes) {
+                            let Some(pane) = pane.upgrade() else {
+                                return;
+                            };
+                            if !pane.take_output(&bytes) {
                                 tracing::warn!(block = %block_id, "terminal stream damaged; reopening");
                                 break;
-                            }
-                            if let Some(pane) = pane.upgrade() {
-                                pane.update_exited();
-                                // New output can add matches to a search.
-                                if pane.is_finding() {
-                                    pane.show_find_position(pane.terminal.search_position());
-                                }
                             }
                         }
                         Some(DataEvent::Closed(CloseReason::Ended | CloseReason::BlockClosed)) => return,
@@ -593,6 +688,8 @@ impl Pane {
                         None => break,
                     }
                 }
+                // Dropping the stream closes its connection.
+                open_stream.take();
                 glib::timeout_future(delay).await;
                 delay = (delay * 2).min(RETRY_MAX);
             }

@@ -1,5 +1,8 @@
 //! Data connections: one WebSocket per block that streams its output.
 
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
 use std::time::Duration;
 
 use base64::Engine;
@@ -83,6 +86,30 @@ impl DataStream {
             }
         });
         Self { events: rx }
+    }
+
+    /// Blocks this thread until the next event, for `limit` at most. Returns
+    /// `None` when none came, or when the stream is over.
+    ///
+    /// It takes the place of a task that waits in [`Self::events`], so wake
+    /// that task afterwards.
+    pub fn recv_within(&mut self, limit: Duration) -> Option<DataEvent> {
+        struct Unpark(Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if let Poll::Ready(event) = self.events.poll_recv(&mut context) {
+                return event;
+            }
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            thread::park_timeout(left);
+        }
     }
 }
 
@@ -270,5 +297,37 @@ async fn pump(sink: &mut WsSink, source: &mut WsSource, tx: &mpsc::Sender<DataEv
             Some(Err(error)) => return Pump::Dropped(error.to_string()),
             None => return Pump::Dropped("connection dropped".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_an_event_only_so_long() {
+        let (tx, events) = mpsc::channel(4);
+        let mut stream = DataStream { events };
+        assert!(stream.recv_within(Duration::from_millis(5)).is_none());
+
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            tx.blocking_send(DataEvent::Bytes(Bytes::from_static(b"x"))).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let event = stream.recv_within(Duration::from_secs(10));
+        assert!(matches!(event, Some(DataEvent::Bytes(bytes)) if &bytes[..] == b"x"));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "it did not wake for the event"
+        );
+
+        sender.join().unwrap();
+        // The sender is gone, so the stream is over and there is no wait.
+        assert!(stream.recv_within(Duration::from_secs(10)).is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "it waited for a stream that is over"
+        );
     }
 }

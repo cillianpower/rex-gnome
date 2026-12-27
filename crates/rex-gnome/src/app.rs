@@ -2369,6 +2369,14 @@ impl App {
         let weak = Rc::downgrade(self);
         pane.terminal.set_handlers(Handlers {
             input: Box::new(input),
+            key_sent: Box::new({
+                let pane = Rc::downgrade(&pane);
+                move || {
+                    if let Some(pane) = pane.upgrade() {
+                        pane.wait_for_echo();
+                    }
+                }
+            }),
             resize: Box::new(resize),
             open_link: Box::new({
                 let weak = weak.clone();
