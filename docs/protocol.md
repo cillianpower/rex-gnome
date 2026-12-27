@@ -37,8 +37,10 @@ such as a server's Tailscale address, and the same two paths work there as
    every session, as Rex for Mac is, so the sidebar can list their tabs.
 3. **Follow events.** A `session_view_changed` event carries only a revision.
    If it is higher than the revision held, call `session.view` and replace the
-   view. The other layout events are ignored, because the view change that
-   follows each one carries the result.
+   view. An `active_window_changed` event names the tab in `window_id`, so the
+   client shows that tab at once and does not wait for the view. The other
+   layout events are ignored, because the view change that follows each one
+   carries the result.
 4. **Show a block.** Call `data.connect` for a ticket and open a data
    connection with it. See [The terminal stream](#the-terminal-stream).
 5. **Own what is on screen.** While the window is active, call

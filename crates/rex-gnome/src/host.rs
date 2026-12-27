@@ -105,6 +105,18 @@ impl Session {
         self.window(active)
     }
 
+    /// Makes a window the active one, as the server said. Returns whether
+    /// that is a change. A window that the view doesn't have yet waits for
+    /// the view.
+    fn show_window(&mut self, window_id: Option<String>) -> bool {
+        let known = window_id.as_deref().is_some_and(|id| self.window(id).is_some());
+        if !known || self.view.active_window_id == window_id {
+            return false;
+        }
+        self.view.active_window_id = window_id;
+        true
+    }
+
     /// The name to show for a window: its label if a person chose one, else
     /// what its focused terminal is running and where.
     pub fn window_title(&self, window: &WindowView) -> String {
@@ -824,9 +836,21 @@ impl Host {
                 self.emit(Change::Sessions);
             }
             SessionEvent::Block(event) => self.handle_block_event(session_id, event),
+            // The view that follows says this too, but it takes another round
+            // trip. The server has already named the tab, so show it now.
+            SessionEvent::ActiveWindowChanged { window_id } => {
+                let changed = self
+                    .sessions
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|session| session.id == session_id)
+                    .is_some_and(|session| session.show_window(window_id));
+                if changed {
+                    self.emit(Change::View);
+                }
+            }
             // The view change that follows each of these carries the result.
-            SessionEvent::ActiveWindowChanged { .. }
-            | SessionEvent::BlockCreated { .. }
+            SessionEvent::BlockCreated { .. }
             | SessionEvent::BlockClosed { .. }
             | SessionEvent::BlockOwnerChanged { .. }
             | SessionEvent::WindowCreated { .. }
