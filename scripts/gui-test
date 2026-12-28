@@ -2129,6 +2129,64 @@ def test_closing_tabs(h):
         h.rex("session", "kill", other, check=False)
 
 
+def test_sidebar_folds(h):
+    """Collapses and expands a session and a host with the buttons of their rows in the sidebar."""
+    session_id, _ = h.fresh_session("folds")
+    host = h.state()["hosts"][0]["label"]
+    h.do("client.sidebar.toggle")
+
+    def texts():
+        return [row["text"] for row in h.state()["sidebar_rows"]]
+
+    def tab_rows():
+        return len(h.state()["sidebar_tab_bounds"])
+
+    def bounds(text):
+        return next(row for row in h.state()["sidebar_rows"] if row["text"] == text)["bounds"]
+
+    def fold(text, down=0):
+        """Clicks the last button of a row, which shows when the pointer is on the row."""
+        # Earlier tests leave sessions behind, so the row can be out of sight.
+        last = None
+        for _ in range(60):
+            x, y, width, height = bounds(text)
+            # A row that the wheel no longer moves is as far in sight as it gets.
+            if 70 < y < 560 or y == last:
+                break
+            last = y
+            h.xdo("mousemove", str(int(x + 40)), "300")
+            # Several turns of the wheel at once for a row that is far away.
+            turns = max(1, int(abs(y - 300) / 200))
+            h.xdo("click", "--repeat", str(turns), "5" if y > 300 else "4")
+            time.sleep(0.1)
+        time.sleep(0.3)
+        x, y, width, height = bounds(text)
+        h.xdo("mousemove", str(int(x + 40)), str(int(y + height / 2)))
+        h.click(x + width - 20, y + height / 2 + down)
+
+    try:
+        h.until("the session in the sidebar", lambda: "folds" in texts() and tab_rows() > 0)
+        time.sleep(0.3)
+        shown = tab_rows()
+        # The name of a session is below the middle of its row.
+        fold("folds", down=3)
+        h.until("the session to collapse",
+                lambda: session_id in h.state()["collapsed"] and tab_rows() == shown - 1)
+        expect(h.state()["selection"]["session_id"] == session_id, "the button also changed the session")
+        fold("folds", down=3)
+        h.until("the session to expand",
+                lambda: session_id not in h.state()["collapsed"] and tab_rows() == shown)
+
+        fold(host)
+        h.until("the host to collapse",
+                lambda: h.state()["collapsed_hosts"] == [host] and "folds" not in texts())
+        fold(host)
+        h.until("the host to expand",
+                lambda: h.state()["collapsed_hosts"] == [] and "folds" in texts() and tab_rows() == shown)
+    finally:
+        h.do("client.sidebar.toggle")
+
+
 def test_confirm_before_closing(h):
     """Asks before it closes a tab with a program at work, and as the Confirm Before Closing setting says."""
     session_id, _ = h.fresh_session("confirm")
@@ -3204,6 +3262,7 @@ TESTS = [
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
     ("closing-tabs", test_closing_tabs),
+    ("sidebar-folds", test_sidebar_folds),
     ("confirm-before-closing", test_confirm_before_closing),
     ("rex-links", test_rex_links),
     ("toolbar-menu", test_toolbar_menu),

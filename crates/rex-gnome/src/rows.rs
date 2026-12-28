@@ -159,6 +159,8 @@ pub(crate) struct SidebarRow {
     pub button: gtk::Button,
     /// Closes the tab of a tab's row.
     pub close: gtk::Button,
+    /// Hides and shows the sessions of a host, or the tabs of a session.
+    pub fold: gtk::Button,
     look: Option<SidebarLook>,
     content: gtk::Box,
     icon: gtk::Image,
@@ -192,6 +194,12 @@ impl SidebarRow {
         close.set_valign(gtk::Align::Center);
         close.set_focus_on_click(false);
         close.set_can_focus(false);
+        let fold = gtk::Button::new();
+        fold.add_css_class("flat");
+        fold.add_css_class("sidebar-row-button");
+        fold.set_valign(gtk::Align::Center);
+        fold.set_focus_on_click(false);
+        fold.set_can_focus(false);
 
         let row = gtk::ListBoxRow::new();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -213,7 +221,9 @@ impl SidebarRow {
                 content.append(&icon);
                 content.append(&name);
                 content.append(&detail);
+                content.append(&collapsed);
                 content.append(&button);
+                content.append(&fold);
             }
             SidebarItem::Session { .. } => {
                 content.add_css_class("sidebar-session");
@@ -223,6 +233,7 @@ impl SidebarRow {
                 content.append(&name);
                 content.append(&collapsed);
                 content.append(&button);
+                content.append(&fold);
             }
             SidebarItem::Tab { .. } => {
                 content.add_css_class("sidebar-tab");
@@ -258,6 +269,7 @@ impl SidebarRow {
             row,
             button,
             close,
+            fold,
             look: None,
             content,
             icon,
@@ -280,6 +292,20 @@ impl SidebarRow {
         self.icon.set_icon_name(Some(look.icon));
         self.collapsed.set_visible(look.collapsed);
         self.button.set_visible(look.button);
+        let folds = match &self.item {
+            SidebarItem::Host(_) => Some("Host"),
+            SidebarItem::Session { .. } => Some("Session"),
+            _ => None,
+        };
+        if let Some(what) = folds {
+            let (icon, does) = if look.collapsed {
+                ("pan-end-symbolic", "Expand")
+            } else {
+                ("pan-down-symbolic", "Collapse")
+            };
+            self.fold.set_icon_name(icon);
+            self.fold.set_tooltip_text(Some(&format!("{does} {what}")));
+        }
         set_class(&self.content, "active", look.active);
         if self
             .look

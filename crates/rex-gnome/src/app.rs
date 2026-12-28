@@ -165,6 +165,8 @@ pub struct App {
     pub(crate) unread: RefCell<std::collections::HashSet<String>>,
     /// Sessions whose tabs the sidebar hides, by session ID.
     pub(crate) collapsed: RefCell<std::collections::HashSet<String>>,
+    /// The labels of the hosts whose sessions the sidebar hides.
+    collapsed_hosts: RefCell<std::collections::HashSet<String>>,
     /// Where Navigate Back left from, for Navigate Forward: session, window,
     /// and block, on the selected host.
     pub(crate) nav_forward: RefCell<Vec<(String, String, String)>>,
@@ -410,6 +412,7 @@ impl App {
             muted: RefCell::default(),
             unread: RefCell::default(),
             collapsed: RefCell::default(),
+            collapsed_hosts: RefCell::default(),
             nav_forward: RefCell::default(),
             nav_cursor: Cell::new(None),
             forwards: RefCell::default(),
@@ -1520,6 +1523,8 @@ impl App {
         }
         for host in shown {
             let connected = host.state() == ConnectionState::Connected;
+            // A filter looks in every host, collapsed or not.
+            let host_collapsed = filter.is_empty() && self.collapsed_hosts.borrow().contains(&host.label);
             rows.push((
                 SidebarItem::Host(host.clone()),
                 SidebarLook {
@@ -1532,9 +1537,13 @@ impl App {
                     },
                     icon: "computer-symbolic",
                     button: connected,
+                    collapsed: host_collapsed,
                     ..SidebarLook::default()
                 },
             ));
+            if host_collapsed {
+                continue;
+            }
             let sessions = host.sessions();
             for session in sessions.iter() {
                 let is_selected = selection
@@ -1645,6 +1654,24 @@ impl App {
                     app.run("client.tab.new", &Value::Null);
                 }
                 _ => {}
+            }
+        });
+        row.fold.connect_clicked({
+            let (weak, item) = (weak.clone(), item.clone());
+            move |_| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                let (mut folded, id) = match &item {
+                    SidebarItem::Host(host) => (app.collapsed_hosts.borrow_mut(), &host.label),
+                    SidebarItem::Session { session_id, .. } => (app.collapsed.borrow_mut(), session_id),
+                    _ => return,
+                };
+                if !folded.remove(id) {
+                    folded.insert(id.clone());
+                }
+                drop(folded);
+                app.queue_refresh();
             }
         });
         if let SidebarItem::Tab {
@@ -3014,6 +3041,7 @@ impl App {
             "scale": self.window.scale_factor(),
         });
         // The macro can't take one more line above.
+        state["collapsed_hosts"] = json!(self.collapsed_hosts.borrow().iter().cloned().collect::<Vec<_>>());
         state["menu_checked"] = json!(
             self.open_menu
                 .borrow()

@@ -9,6 +9,10 @@
 - The desktop gives `rex://` links to the app, and starts the app for one. A `rex://` link in a terminal opens with Ctrl+click, and asks nothing.
 - A `rex://pair` link shows a message. The app can't pair with a server from a link yet.
 
+### Sidebar
+
+- The row of a host has a button that collapses the host, which hides its sessions. The row of a session has one that hides its tabs. The buttons show when the pointer is on the row.
+
 ### Closing
 
 - Confirm Before Closing, in Settings > General. Closing a tab, a pane, or a session asks first while a program there is working, waits for you, or has just finished. The question names the program. The setting can also ask always, or never.
