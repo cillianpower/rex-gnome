@@ -30,6 +30,7 @@ mod settings;
 mod shortcuts;
 mod sound;
 mod ssh;
+mod ssh_helper;
 mod style;
 mod terminal;
 mod theme;

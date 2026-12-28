@@ -576,10 +576,7 @@ fn add_hosts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
                 .or_else(|| candidates.first().cloned())
                 .map(|endpoint| endpoint.to_string())
                 .unwrap_or_default(),
-            Address::Ssh(target) => match target.port {
-                Some(port) => format!("ssh://{}:{port}", target.destination),
-                None => format!("ssh://{}", target.destination),
-            },
+            Address::Ssh(target) => target.address(),
         };
         let state = match host.state() {
             ConnectionState::Connected => "Connected".to_owned(),

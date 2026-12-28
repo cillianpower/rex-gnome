@@ -135,10 +135,12 @@ class Harness:
         with open(os.path.join(self.dir, "init.lua"), "w") as file:
             file.write(INIT_LUA)
         # The app runs ssh through this, so that the ssh test can give it a
-        # key and a known-hosts file of its own instead of the user's.
-        self.ssh = os.path.join(self.dir, "ssh")
+        # key and a known-hosts file of its own instead of the user's. The
+        # helper of rex finds ssh on the path, so this comes first there.
+        os.makedirs(os.path.join(self.dir, "bin"))
+        self.ssh = os.path.join(self.dir, "bin", "ssh")
         with open(self.ssh, "w") as file:
-            file.write(f'#!/bin/sh\nexec ssh -F "{self.dir}/ssh_config" "$@"\n')
+            file.write(f'#!/bin/sh\nexec {shutil.which("ssh") or "ssh"} -F "{self.dir}/ssh_config" "$@"\n')
         os.chmod(self.ssh, 0o755)
         # Remote Control is off by default. The tests turn it on.
         with open(os.path.join(self.dir, "config", "rex-gnome", "settings.ini"), "w") as file:
@@ -242,6 +244,7 @@ class Harness:
             "REX_SERVER": f"unix://{self.socket}",
             "REX_GNOME_APP_ID": APP_ID,
             "REX_GNOME_SSH": self.ssh,
+            "PATH": os.path.join(self.dir, "bin") + os.pathsep + os.environ.get("PATH", ""),
             "XDG_CONFIG_HOME": os.path.join(self.dir, "config"),
             "ADW_DEBUG_COLOR_SCHEME": "prefer-dark",
             # GTK's own input method, the same on every machine, whatever
@@ -3035,8 +3038,15 @@ def test_ssh_host(h):
     port = 20000 + os.getpid() % 20000
     run = lambda *command: subprocess.run(command, check=True, capture_output=True)
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "host_key"))
-    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "client_key"))
-    shutil.copy(os.path.join(h.dir, "client_key.pub"), os.path.join(h.dir, "authorized_keys"))
+    # The app's key has a passphrase, so that ssh has a question for the app.
+    # The test's own logins use a key with none.
+    passphrase = "open sesame"
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-f", os.path.join(h.dir, "client_key"))
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "probe_key"))
+    with open(os.path.join(h.dir, "authorized_keys"), "w") as file:
+        for key in ("client_key.pub", "probe_key.pub"):
+            with open(os.path.join(h.dir, key)) as public:
+                file.write(public.read())
     os.chmod(os.path.join(h.dir, "authorized_keys"), 0o600)
     # The login shell of an account can be one that is not a POSIX shell,
     # such as fish, and ssh gives it the app's command. Fish stands in for
@@ -3081,8 +3091,36 @@ SetEnv REX_SERVER=unix://{remote.replace(" ", "%20")} PATH={os.path.dirname(REX)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
     address = f"ssh://{user}@127.0.0.1:{port}"
     h.until("sshd to accept logins",
-            lambda: subprocess.run(["ssh", "-F", f"{h.dir}/ssh_config", "-p", str(port), "-o", "BatchMode=yes",
+            lambda: subprocess.run(["ssh", "-F", f"{h.dir}/ssh_config", "-i", f"{h.dir}/probe_key",
+                                    "-p", str(port), "-o", "BatchMode=yes",
                                     f"{user}@127.0.0.1", "true"], capture_output=True).returncode == 0)
+
+    def remote_host():
+        return next((host for host in h.state()["hosts"] if not host["local"]), None)
+
+    def reached():
+        host = remote_host()
+        return host and host["state"] == "connected" and any(s["label"] == "far-away" for s in host["sessions"])
+
+    def answer_ssh(what):
+        """Types the passphrase into each question of ssh until the app reaches the host. Gives how many it asked."""
+        asked = 0
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            if reached():
+                h.focus_window()
+                return asked
+            questions = h.xdo("search", "--onlyvisible", "--name", "^SSH$", check=False).split()
+            if questions:
+                h.xdo("windowfocus", questions[0])
+                time.sleep(0.5)
+                h.type(passphrase)
+                h.key("Return")
+                asked += 1
+                h.until("the question to go", lambda: questions[0] not in h.xdo(
+                    "search", "--onlyvisible", "--name", "^SSH$", check=False).split(), timeout=5)
+            time.sleep(0.2)
+        raise Failure(f"timed out waiting for {what}: {remote_host()}")
 
     # The app asks for the address in the palette and adds it to the list.
     h.do("client.host.add")
@@ -3091,9 +3129,11 @@ SetEnv REX_SERVER=unix://{remote.replace(" ", "%20")} PATH={os.path.dirname(REX)
     h.key("Return")
     h.until("the host to be in the server's list",
             lambda: any(address in host["endpoints"] for host in h.api("hosts.list")["hosts"]))
-    h.until("the app to reach the host through ssh",
-            lambda: any(host["state"] == "connected" and any(s["label"] == "far-away" for s in host["sessions"])
-                        for host in h.state()["hosts"] if not host["local"]), timeout=30)
+    # This machine has rex, so its helper for apps opens the tunnel, as in
+    # Rex for Mac. The helper hands the question of ssh to the app.
+    asked = answer_ssh("the app to reach the host with the helper of rex")
+    expect(asked > 0, "ssh asked nothing for a key with a passphrase")
+    expect(remote_host()["tunnel"] == "helper", f"the tunnel is not the helper's: {remote_host()['tunnel']}")
     h.action("select-session", "far-away")
     pane = h.until("the remote pane to show its prompt",
                    lambda: (p := h.pane()) and "$" in p["text"] and p["bounds"] and p, timeout=15)
@@ -3105,6 +3145,18 @@ SetEnv REX_SERVER=unix://{remote.replace(" ", "%20")} PATH={os.path.dirname(REX)
     block = h.rexj("session", "inspect", far, socket=remote)["windows"][0]["focused_block_id"]
     expect("through-ssh" in h.rex("capture", "-s", far, "-b", block, "--trim", socket=remote),
            "the text did not reach the remote server")
+
+    # With no rex on this machine, the app runs ssh itself.
+    h.stop_app()
+    try:
+        h.start_app(REX_GNOME_REX=os.path.join(h.dir, "no-rex-here"))
+        asked = answer_ssh("the app to reach the host with its own ssh")
+        expect(asked > 0, "the app's own ssh asked nothing for a key with a passphrase")
+        expect(remote_host()["tunnel"] == "ssh", f"the tunnel is not the app's own: {remote_host()['tunnel']}")
+    finally:
+        h.stop_app()
+        h.start_app()
+    asked = answer_ssh("the app to reach the host again")
 
     # Removing the host from the list ends its connection.
     host_id = next(host["id"] for host in h.api("hosts.list")["hosts"] if address in host["endpoints"])

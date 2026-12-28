@@ -329,6 +329,11 @@ impl Host {
         changed
     }
 
+    /// What keeps the tunnel of an SSH host open, for tests.
+    pub fn tunnel_kind(&self) -> Option<&'static str> {
+        self.tunnel.borrow().as_ref().map(Tunnel::kind)
+    }
+
     /// Sets who hears about changes, and starts connecting.
     pub fn start(self: &Rc<Self>, listener: impl Fn(&Rc<Host>, Change) + 'static) {
         self.listener.replace(Some(Box::new(listener)));

@@ -42,6 +42,8 @@ The app reaches an `ssh://` host through your own `ssh` program. It uses your ke
 
 When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
 
+With `rex` on this machine, the helper that Rex has for its apps runs `ssh`, as in Rex for Mac. It also starts the server on the host. Without `rex`, the app runs `ssh` itself.
+
 ## More from the Server
 
 Port forwarding and pairing a phone or tablet work through the `rex` command and the server. **Settings > Server** shows the server, its Tailscale device, and the paired devices. See the [Rex documentation](https://www.superlogical.com/rex/docs/linux/remote-access) for remote access to a server.

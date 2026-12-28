@@ -2956,6 +2956,7 @@ impl App {
                 json!({
                     "label": host.label(),
                     "icon": host.icon(),
+                    "tunnel": host.tunnel_kind(),
                     "local": host.is_local(),
                     "keymap_problems": host.keymap_problems(),
                     "state": match host.state() {

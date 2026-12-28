@@ -5,9 +5,12 @@
 //! as it does to a local server. The user's keys, agent, `ssh_config`, and
 //! `known_hosts` all apply, because `ssh` itself makes the connection.
 //!
-//! `ssh` can't ask for anything here: there is no terminal for a password,
-//! a passphrase, or a new host key. Those cases fail with `ssh`'s own
-//! message.
+//! With `rex` on this machine, its helper for apps opens the tunnel, as in
+//! Rex for Mac. See `ssh_helper`. Without it, or with a `rex` whose helper
+//! the app can't talk to, the app runs `ssh` itself, in the way below.
+//!
+//! `ssh` has no terminal to ask on for a password, a passphrase, or a new
+//! host key. It asks through the app, which is its askpass program.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -63,23 +66,56 @@ impl SshTarget {
     }
 }
 
-/// A forwarded socket. Dropping it ends the `ssh` process.
+impl SshTarget {
+    /// The address again, as `ssh://[user@]host[:port]`.
+    pub fn address(&self) -> String {
+        match self.port {
+            Some(port) => format!("ssh://{}:{port}", self.destination),
+            None => format!("ssh://{}", self.destination),
+        }
+    }
+}
+
+/// A forwarded socket. Dropping it ends the process that keeps it open.
 pub struct Tunnel {
     /// The socket on this machine that reaches the server.
     pub socket: PathBuf,
-    child: Child,
+    link: Link,
+}
+
+/// What keeps a tunnel open.
+enum Link {
+    /// The helper of `rex`, which also owns the socket.
+    Helper(crate::ssh_helper::Helper),
+    /// The app's own `ssh`.
+    Ssh(Child),
 }
 
 impl Tunnel {
-    /// Whether the `ssh` process is still running.
+    /// What keeps the tunnel open: `helper` for the helper of `rex`, or
+    /// `ssh` for the app's own. For tests.
+    pub fn kind(&self) -> &'static str {
+        match self.link {
+            Link::Helper(_) => "helper",
+            Link::Ssh(_) => "ssh",
+        }
+    }
+
+    /// Whether the process that keeps the tunnel open is still running.
     pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        let child = match &mut self.link {
+            Link::Helper(helper) => &mut helper.child,
+            Link::Ssh(child) => child,
+        };
+        matches!(child.try_wait(), Ok(None))
     }
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket);
+        if matches!(self.link, Link::Ssh(_)) {
+            let _ = std::fs::remove_file(&self.socket);
+        }
     }
 }
 
@@ -192,8 +228,30 @@ fn local_socket() -> Result<PathBuf, String> {
     Ok(socket)
 }
 
-/// Opens a tunnel to the Rex server on another machine.
+/// Opens a tunnel to the Rex server on another machine: with the helper of
+/// `rex` if this machine has one, and else with the app's own `ssh`.
 pub async fn open(target: SshTarget) -> Result<Tunnel, String> {
+    if let Some(rex) = crate::cli::rex_binary() {
+        let agent = AGENT_SOCKET.lock().ok().and_then(|socket| socket.clone());
+        match crate::ssh_helper::open(&rex, &target.address(), agent).await {
+            Ok(helper) => {
+                return Ok(Tunnel {
+                    socket: helper.socket.clone(),
+                    link: Link::Helper(helper),
+                });
+            }
+            // The helper reached for the host, and says why it failed.
+            Err(crate::ssh_helper::Failure::Failed(reason)) => return Err(reason),
+            Err(crate::ssh_helper::Failure::Unusable(why)) => {
+                tracing::info!(%why, "rex has no tunnel helper to use, so the app runs ssh itself");
+            }
+        }
+    }
+    open_with_ssh(target).await
+}
+
+/// Opens a tunnel with the app's own `ssh`.
+async fn open_with_ssh(target: SshTarget) -> Result<Tunnel, String> {
     let remote = remote_socket(&target).await?;
     let socket = local_socket()?;
     let mut child = ssh_command(&target)
@@ -217,7 +275,10 @@ pub async fn open(target: SshTarget) -> Result<Tunnel, String> {
     let deadline = tokio::time::Instant::now() + FORWARD_TIMEOUT;
     loop {
         if socket.exists() {
-            return Ok(Tunnel { socket, child });
+            return Ok(Tunnel {
+                socket,
+                link: Link::Ssh(child),
+            });
         }
         if let Ok(Some(_)) = child.try_wait() {
             let mut stderr = Vec::new();
@@ -254,6 +315,11 @@ mod tests {
             })
         );
         assert_eq!(SshTarget::parse("ssh://[::1]").unwrap().destination, "[::1]");
+        assert_eq!(
+            SshTarget::parse("ssh://alice@devbox:2222/").unwrap().address(),
+            "ssh://alice@devbox:2222"
+        );
+        assert_eq!(SshTarget::parse("ssh://devbox").unwrap().address(), "ssh://devbox");
         assert_eq!(SshTarget::parse("ssh://[::1]:22").unwrap().port, Some(22));
     }
 

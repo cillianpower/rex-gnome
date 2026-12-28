@@ -101,7 +101,7 @@ Add Remote Host… in the command palette does the same thing. To change the add
 
 An address can be a host name with no scheme, such as `studio.example.ts.net`. The app then tries HTTPS on port 443, HTTPS on port 7297, and HTTP on port 7297, in that order. To connect to a login server as an account, put the account before the host, as in `https://root@build.example.ts.net`.
 
-The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
+The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog. With `rex` on this machine, the helper that Rex has for its apps runs `ssh`, as in Rex for Mac. It also starts the server on the host. Without `rex`, the app runs `ssh` itself.
 
 ### Links
 

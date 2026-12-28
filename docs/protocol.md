@@ -294,6 +294,26 @@ These are documented, but cost time when missed.
   - `rex://pair?a=…&n=…&t=…` is the pairing link of `server.pairing.open`. `n`
     is the name of the server. `a` holds where a device reaches the server.
   - It ignores any other `rex://` link.
+- `rex __internal ssh-tunnel ssh://[user@]host[:port]` is the helper that Rex
+  for Mac runs for an `ssh://` host. rex 1.0.1 for Linux has it too. It is
+  not a documented interface. It writes one JSON object to a line.
+  - It first runs `sh -c` on the host with a script that calls
+    `rex server start --json`, then forwards the server's socket with
+    `ssh -L` on a connection that both share.
+  - `{"type":"ready","version":1,"network":"unix","socket":…}` names the
+    socket on this machine. The helper ends when its input closes.
+  - `{"type":"prompt","id":…,"kind":…,"text":…}` is a question of `ssh`.
+    `kind` is `confirm` for a host key and `secret` for a passphrase. The
+    answer is `{"type":"answer","id":…,"text":…}`, and
+    `{"type":"cancel","id":…}` gives none. An answer in a field named
+    `answer` is read as an empty one.
+  - `{"type":"done","id":…,"reason":…}` ends a question, with `answered` or
+    `canceled`.
+  - `{"type":"exit","reason":…,"error_kind":…}` ends the helper. The kinds
+    seen are `connect`, `auth`, `host_key`, and `no_server`. The reason
+    can have more lines, with what `ssh` printed.
+  - On Linux it finds `ssh` on the path. `--no-prompt` makes `ssh` ask
+    nothing.
 - Nothing reports a device asking to pair. The pairing dialog calls
   `server.status` once a second while it is open.
 - The `com.superlogical.terminal.upload_begin` stream's direction isn't
