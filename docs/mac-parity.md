@@ -22,7 +22,7 @@ Sizes are in points, from the accessibility tree and screenshots of the Mac app.
 | Palette | 330 wide, rows 28 high, 16 radius, a footer with key hints. | 420 wide, to fit longer key names. Rows 28 high. The footer offers Ctrl+Return to change a command's shortcut. |
 | Session picker | A small menu under the session button. | The palette, with sessions grouped by host and a row that creates one. |
 | Settings | A window with a list of sections, a search field, and a Developer section. | A dialog with the same nine sections and a search field. It has no Developer section. |
-| Menus | A menu bar, and menus on a right click. | Menus on a right click: on a tab, a pane header, a terminal, the rows of the sidebar, and the empty part of the toolbar and the sidebar. The menu of a session has the rows of the Mac app, and rows that collapse sessions. The menu of a tab has the rows of the Mac app, and Move Tab to New Window and Close Other Tabs. Customize View has no Tab Buttons or Pane Buttons. A right click on a button of the toolbar opens the window menu of the desktop. The command palette takes the place of the menu bar. |
+| Menus | A menu bar, and menus on a right click. | Menus on a right click: on a tab, a pane header, a terminal, the rows of the sidebar, and the empty part of the toolbar and the sidebar. The menu of a session has the rows of the Mac app, and rows that collapse sessions. The menu of a tab has the rows of the Mac app, and Move Tab to New Window and Close Other Tabs. Customize View has no Tab Buttons or Pane Buttons. The menus of a pane and a terminal also have rows that the Mac app keeps elsewhere, such as Copy Pane ID and Find…. Close Pane works on the only pane of a tab here, and closes the tab. A right click on a button of the toolbar opens the window menu of the desktop. The command palette takes the place of the menu bar. |
 
 The Toolbar Layout setting puts the tabs above or below the panes, or in a sidebar on the left or right. The sidebar button shows and hides the sidebar in each layout. When the sidebar is open, the toolbar shows the name of the tab in place of the tabs.
 
@@ -110,6 +110,7 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - The list of trusted links, and the setting for clipboard reads
 - The shell icon theme, and the extended theme palette
 - The Developer section of Settings
+- Edit Host in the menu of a host. Show in Finder, Quick Look, and Look Up in the menu of a terminal.
 - Links to a session. The menu of a session copies one, but this app does not open it.
 
 These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.

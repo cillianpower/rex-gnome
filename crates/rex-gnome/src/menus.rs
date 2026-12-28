@@ -9,7 +9,8 @@ use rex_protocol::types::WindowView;
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::host::Host;
+use crate::floating::layer_of;
+use crate::host::{ConnectionState, Host};
 use crate::settings::{self, Kind};
 
 /// What a row of a menu does.
@@ -157,6 +158,12 @@ impl Menu {
         self.row(label, move |app| app.run(action, &args))
     }
 
+    /// Adds a row that runs one of the app's actions, dimmed unless a
+    /// condition holds.
+    pub fn action_enabled(self, enabled: bool, label: &str, action: &'static str) -> Self {
+        self.row_enabled(enabled, label, move |app| app.run(action, &Value::Null))
+    }
+
     /// Adds a row only when a condition holds.
     pub fn row_if(self, condition: bool, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
         if condition { self.row(label, run) } else { self }
@@ -229,6 +236,47 @@ pub(crate) fn on_right_click(widget: &impl IsA<gtk::Widget>, open: impl Fn(&gtk:
 /// starts with `session:`, and the link keeps that.
 fn session_link(session_id: &str) -> String {
     format!("rex://session/{session_id}")
+}
+
+/// Resets a terminal, which the server does.
+fn reset_terminal(block_id: &str) -> impl Fn(&Rc<App>) + 'static {
+    let block_id = block_id.to_owned();
+    move |app| {
+        app.run_block_action("com.superlogical.terminal.reset", &Value::Null, "api", Some(&block_id));
+    }
+}
+
+/// What the rows of a pane's menus depend on.
+#[derive(Clone, Copy, Default)]
+struct PanePlace {
+    /// How many panes the tab has, and how many of them don't float.
+    panes: usize,
+    tiled: usize,
+    floating: bool,
+    zoomed: bool,
+}
+
+impl PanePlace {
+    /// Adds the rows that float and zoom a pane.
+    fn rows(self, menu: Menu) -> Menu {
+        // The layout keeps a pane, for the others to dock beside.
+        let can_float = if self.floating { self.tiled > 0 } else { self.tiled > 1 };
+        let menu = menu.action_enabled(
+            can_float,
+            if self.floating { "Dock Pane" } else { "Float Pane" },
+            "pane.float",
+        );
+        let menu = if self.floating {
+            menu.action("Minimize Floating Pane", "pane.minimize_floating", Value::Null)
+        } else {
+            menu
+        };
+        menu.action_enabled(
+            self.zoomed || self.panes > 1,
+            if self.zoomed { "Restore Pane" } else { "Zoom Pane" },
+            "pane.zoom",
+        )
+    }
 }
 
 impl App {
@@ -394,57 +442,75 @@ impl App {
 
     /// The menu of a pane's header.
     pub(crate) fn pane_menu(self: &Rc<Self>, block_id: &str) -> Menu {
-        let floating = self.panes.borrow().get(block_id).is_some_and(|pane| pane.is_floating());
+        let place = self.pane_place(block_id);
         // The rows act on the focused pane, so the clicked one takes it.
         self.focus_block(block_id);
-        Menu::new()
-            .action("Split Right", "pane.split.right", Value::Null)
-            .action("Split Down", "pane.split.down", Value::Null)
-            .action("Split Left", "pane.split.left", Value::Null)
-            .action("Split Up", "pane.split.up", Value::Null)
-            .section()
-            .action("Zoom Pane", "pane.zoom", Value::Null)
-            .action(
-                if floating { "Dock Pane" } else { "Float Pane" },
-                "pane.float",
-                Value::Null,
-            )
-            .action("Move Pane to New Tab", "pane.move_to_new_tab", Value::Null)
+        let menu = Menu::new()
             .action("Rename Pane…", "pane.rename", Value::Null)
+            .row("Reset Terminal", reset_terminal(block_id))
+            .section()
+            .action_enabled(!place.zoomed, "Split Right", "pane.split.right")
+            .action_enabled(!place.zoomed, "Split Down", "pane.split.down")
+            .section();
+        place
+            .rows(menu)
+            .action("Move Pane to New Tab", "pane.move_to_new_tab", Value::Null)
             .action("Copy Pane ID", "pane.copy_id", Value::Null)
             .section()
             .action("Close Pane", "pane.close", Value::Null)
-            .action("Close Other Panes", "pane.close_others", Value::Null)
+            .action_enabled(place.panes > 1, "Close Other Panes", "pane.close_others")
     }
 
     /// The menu of a terminal, with rows for the link under the pointer.
     pub(crate) fn terminal_menu(self: &Rc<Self>, block_id: &str, link: Option<String>) -> Menu {
+        let place = self.pane_place(block_id);
         self.focus_block(block_id);
         let has_selection = self
             .panes
             .borrow()
             .get(block_id)
             .is_some_and(|pane| pane.terminal.selection_text().is_some());
-        let mut menu = Menu::new()
-            .row_if(has_selection, "Copy", |app| app.run("pane.copy", &Value::Null))
-            .action("Paste", "pane.paste", Value::Null)
-            .action("Select All", "pane.select_all", Value::Null);
+        let mut menu = Menu::new().action_enabled(has_selection, "Copy", "pane.copy");
         if let Some(link) = link {
             let copied = link.clone();
             menu = menu
-                .section()
-                .row("Open Link", move |app| app.open_link(&link))
-                .row("Copy Link", move |app| app.window.clipboard().set_text(&copied));
+                .row("Copy Link", move |app| app.window.clipboard().set_text(&copied))
+                .row("Open Link", move |app| app.open_link(&link));
         }
-        menu.section()
+        let menu = menu
+            .action("Paste", "pane.paste", Value::Null)
+            .action("Select All", "pane.select_all", Value::Null)
+            .section()
             .action("Find…", "client.find.open", Value::Null)
             .action("Copy Mode", "pane.copy_mode.enter", Value::Null)
             .section()
-            .action("Split Right", "pane.split.right", Value::Null)
-            .action("Split Down", "pane.split.down", Value::Null)
-            .action("Zoom Pane", "pane.zoom", Value::Null)
+            .action_enabled(!place.zoomed, "Split Right", "pane.split.right")
+            .action_enabled(!place.zoomed, "Split Left", "pane.split.left")
+            .action_enabled(!place.zoomed, "Split Down", "pane.split.down")
+            .action_enabled(!place.zoomed, "Split Up", "pane.split.up");
+        place
+            .rows(menu)
             .section()
             .action("Close Pane", "pane.close", Value::Null)
+            .row("Reset Terminal", reset_terminal(block_id))
+    }
+
+    /// Where a pane is in the tab on screen.
+    fn pane_place(&self, block_id: &str) -> PanePlace {
+        let Some((host, session_id)) = self.selected() else {
+            return PanePlace::default();
+        };
+        let session = host.session(&session_id);
+        let Some(window) = session.as_ref().and_then(|session| session.active_window()) else {
+            return PanePlace::default();
+        };
+        let is_this = |zoomed: &Option<String>| zoomed.as_deref() == Some(block_id);
+        PanePlace {
+            panes: window.blocks().count(),
+            tiled: window.tiled_layer().map_or(0, |layer| layer.blocks.len()),
+            floating: layer_of(window, block_id).is_some(),
+            zoomed: is_this(&window.zoomed_block_id) || is_this(&window.tiled_zoomed_block_id),
+        }
     }
 
     /// The menu of a session in the sidebar.
@@ -506,23 +572,41 @@ impl App {
 
     /// The menu of a host in the sidebar.
     pub(crate) fn host_menu(self: &Rc<Self>, host: &Rc<Host>) -> Menu {
-        let paused = host.is_paused();
+        let connected = host.state() == ConnectionState::Connected;
         let new_session = {
             let host = host.clone();
             move |app: &Rc<App>| app.new_session(&host, None)
         };
-        let connect = {
+        if host.is_local() {
+            return Menu::new().row_enabled(connected, "New Local Session", new_session);
+        }
+        let on_host = |run: fn(&Rc<App>, &Rc<Host>)| {
             let host = host.clone();
-            move |app: &Rc<App>| app.set_host_connected(&host, paused)
+            move |app: &Rc<App>| run(app, &host)
         };
-        Menu::new()
-            .row_if(!paused, "New Session", new_session)
-            .row_if(!host.is_local(), if paused { "Connect" } else { "Disconnect" }, connect)
-            .section()
-            .action("Add Remote Host…", "client.host.add", Value::Null)
-            .row_if(!host.is_local(), "Remove Host…", |app| {
-                app.run("client.host.remove", &Value::Null);
-            })
+        let menu = if host.is_paused() {
+            Menu::new()
+                .row("Connect", on_host(|app, host| app.set_host_connected(host, true)))
+                .section()
+        } else {
+            let failed = matches!(host.state(), ConnectionState::Disconnected(_));
+            Menu::new()
+                .row_if(
+                    failed,
+                    "Retry",
+                    on_host(|app, host| {
+                        // The app waits longer after each failure. A new
+                        // connection tries at once.
+                        host.stop();
+                        app.set_host_connected(host, true);
+                    }),
+                )
+                .section()
+                .row_enabled(connected, "New Session on Host", new_session)
+                .section()
+                .row("Disconnect", on_host(|app, host| app.set_host_connected(host, false)))
+        };
+        menu.row("Remove Host…", on_host(|app, host| app.confirm_remove_host(host)))
     }
 
     /// The menu of the empty part of the toolbar and of the sidebar.

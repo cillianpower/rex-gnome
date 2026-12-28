@@ -370,8 +370,15 @@ impl App {
             return;
         }
         // A stopped host doesn't start again, so a new one takes its place.
+        let place = self.hosts.borrow().iter().position(|other| Rc::ptr_eq(other, host));
         self.hosts.borrow_mut().retain(|other| !Rc::ptr_eq(other, host));
         self.add_host(&host.label, host.address.clone(), host.list_id.clone());
+        let mut hosts = self.hosts.borrow_mut();
+        if let Some(place) = place
+            && let Some(added) = hosts.pop()
+        {
+            hosts.insert(place, added);
+        }
     }
 
     /// Stops the server on this machine and starts it again.

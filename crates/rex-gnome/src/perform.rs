@@ -169,10 +169,18 @@ impl App {
     /// Performs one of the server's actions: one from its configuration
     /// file, or one of a block.
     pub(crate) fn run_server_action(self: &Rc<Self>, name: &str, args: &Value, origin: &str) {
+        self.run_block_action(name, args, origin, None);
+    }
+
+    /// Runs a server action on a block, or on the focused one.
+    pub(crate) fn run_block_action(self: &Rc<Self>, name: &str, args: &Value, origin: &str, block_id: Option<&str>) {
         let Some((client, session_id)) = self.target() else {
             return;
         };
         let mut payload = json!({"action": name, "origin": origin, "session_id": session_id});
+        if let Some(block_id) = block_id {
+            payload["block_id"] = Value::from(block_id);
+        }
         if !args.is_null() {
             payload["args"] = args.clone();
         }
@@ -1131,26 +1139,7 @@ impl App {
                     let Some(app) = weak.upgrade() else {
                         return;
                     };
-                    if id.starts_with(crate::own_hosts::ID_PREFIX) {
-                        // A host the app keeps itself.
-                        crate::own_hosts::remove(&id);
-                        let removed: Vec<Rc<Host>> = app
-                            .hosts
-                            .borrow()
-                            .iter()
-                            .filter(|host| host.list_id.as_deref() == Some(id.as_str()))
-                            .cloned()
-                            .collect();
-                        for host in &removed {
-                            host.stop();
-                        }
-                        app.hosts
-                            .borrow_mut()
-                            .retain(|host| !removed.iter().any(|removed| Rc::ptr_eq(removed, host)));
-                        app.queue_refresh();
-                    } else if let Some(client) = app.local_host().and_then(|host| host.client()) {
-                        app.send(&client, "hosts.remove", json!({"id": id}));
-                    }
+                    app.remove_host(&id);
                 }))
             })
             .collect();
@@ -1159,6 +1148,52 @@ impl App {
             return;
         }
         self.palette.open("Remove host", items);
+    }
+
+    /// Removes a host from the list that keeps it.
+    fn remove_host(self: &Rc<Self>, id: &str) {
+        if id.starts_with(crate::own_hosts::ID_PREFIX) {
+            // A host the app keeps itself.
+            crate::own_hosts::remove(id);
+            let removed: Vec<Rc<Host>> = self
+                .hosts
+                .borrow()
+                .iter()
+                .filter(|host| host.list_id.as_deref() == Some(id))
+                .cloned()
+                .collect();
+            for host in &removed {
+                host.stop();
+            }
+            self.hosts
+                .borrow_mut()
+                .retain(|host| !removed.iter().any(|removed| Rc::ptr_eq(removed, host)));
+            self.queue_refresh();
+        } else if let Some(client) = self.local_host().and_then(|host| host.client()) {
+            self.send(&client, "hosts.remove", json!({"id": id}));
+        }
+    }
+
+    /// Asks before it removes one host.
+    pub(crate) fn confirm_remove_host(self: &Rc<Self>, host: &Rc<Host>) {
+        let Some(id) = host.list_id.clone() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Remove {}?", host.label)),
+            Some("Its sessions keep running. You can add the host again later."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("remove"));
+        dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(Some("remove"), move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                app.remove_host(&id);
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn open_session_picker(self: &Rc<Self>) {

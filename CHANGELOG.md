@@ -12,6 +12,9 @@
 - The empty part of the toolbar and of the sidebar has a menu, with Customize View to change the color scheme, the toolbar, and the panes.
 - The menu of a tab has Move into Current Tab, which puts its panes beside the focused pane on screen, and Move to Session.
 - The menu of a tab has Mark as Read when the tab is unread. In the sidebar, its rows say Move Tab Up and Move Tab Down.
+- The menus of a pane and a terminal have Reset Terminal. They follow the state of the pane, such as Restore Pane for a zoomed one.
+- The menu of a host has Retry when the host is offline. Remove Host… there removes the host that you clicked, after a question. Before, it opened a list of all hosts.
+- A host that you connect again keeps its place in the sidebar.
 - Rows of a menu that can't do anything now are dimmed.
 
 ## 0.1.1 - 2026-12-13

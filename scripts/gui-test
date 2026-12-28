@@ -1811,8 +1811,11 @@ def test_menus_and_sidebar(h):
         h.enter("clear; echo https://example.invalid/from-menu")
         h.until("the link on screen", lambda: h.text(block_id).startswith("https://example.invalid/from-menu"))
         labels = right_click(*h.cell(pane, 6, 0))
-        expect(labels[:2] == ["Paste", "Select All"] and "Open Link" in labels and "Copy" not in labels,
-               f"the terminal's menu is not as expected: {labels}")
+        expect(labels == ["Copy", "Copy Link", "Open Link", "Paste", "Select All", "Find…", "Copy Mode",
+                          "Split Right", "Split Left", "Split Down", "Split Up", "Float Pane", "Zoom Pane",
+                          "Close Pane", "Reset Terminal"], f"the terminal's menu is not as expected: {labels}")
+        expect(h.state()["menu_disabled"] == ["Copy", "Float Pane", "Zoom Pane"],
+               f"dimmed: {h.state()['menu_disabled']}")
         choose(labels, "Open Link")
         h.until("the menu to open the link",
                 lambda: "https://example.invalid/from-menu" in h.state()["opened_links"])
@@ -1824,7 +1827,7 @@ def test_menus_and_sidebar(h):
 
         # A pane header's menu.
         labels = right_click(pane["bounds"][0] + 120, pane["bounds"][1] - 18)
-        expect(labels[0] == "Split Right" and "Close Other Panes" in labels, f"the pane's menu lacks rows: {labels}")
+        expect(labels[0] == "Rename Pane…" and "Close Other Panes" in labels, f"the pane's menu lacks rows: {labels}")
         choose(labels, "Split Right")
         h.until("the menu to split the pane", lambda: len(h.blocks(session_id)[0]) == 2)
 
@@ -2137,6 +2140,139 @@ def test_toolbar_menu(h):
     finally:
         h.do("client.setting.interface.panes.density", {"value": "comfortable"})
         h.do("client.setting.interface.toolbar.layout", {"value": "above"})
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.filter.focus")
+            h.key("Escape")
+            h.do("client.sidebar.toggle")
+
+
+def test_pane_and_host_menus(h):
+    """The menus of panes and hosts have the rows that fit, and act on what was clicked."""
+    session_id, first = h.fresh_session("pane-menus")
+
+    def right_click(x, y):
+        h.click(x, y, button=3)
+        return h.until("a menu to open", lambda: h.state()["menu"])
+
+    def on_header(block_id):
+        x, y, _, _ = h.pane(block_id)["bounds"]
+        return right_click(x + 120, y - 18)
+
+    def dimmed():
+        return h.state()["menu_disabled"]
+
+    def choose(label):
+        expect(label in h.state()["menu"], f"the menu has no row {label}: {h.state()['menu']}")
+        h.action("menu-activate", label)
+        h.until("the menu to close", lambda: not h.state()["menu"])
+
+    host_id = None
+    try:
+        # With one pane, there is nothing to float, zoom, or close beside it.
+        labels = on_header(first)
+        expect(labels == ["Rename Pane…", "Reset Terminal", "Split Right", "Split Down", "Float Pane", "Zoom Pane",
+                          "Move Pane to New Tab", "Copy Pane ID", "Close Pane", "Close Other Panes"],
+               f"the menu of the only pane is not as expected: {labels}")
+        expect(dimmed() == ["Float Pane", "Zoom Pane", "Close Other Panes"], f"dimmed: {dimmed()}")
+        choose("Split Right")
+        h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+        second = next(block for block in h.blocks(session_id)[0] if block != first)
+        h.until("the second pane to have the keyboard", lambda: h.pane(second)["has_keyboard_focus"])
+
+        # Reset Terminal clears the pane that was clicked, not the other one.
+        h.enter("echo stays")
+        h.until("text in the second pane", lambda: "\nstays" in h.text(second))
+        h.click(*h.cell(h.pane(first), 10, 5))
+        h.until("the first pane to have the keyboard", lambda: h.pane(first)["has_keyboard_focus"])
+        h.enter("echo goes")
+        h.until("text in the first pane", lambda: "\ngoes" in h.text(first))
+        h.click(*h.cell(h.pane(second), 10, 5))
+        h.until("the second pane to have the keyboard again", lambda: h.pane(second)["has_keyboard_focus"])
+        on_header(first)
+        expect(dimmed() == [], f"dimmed with two panes: {dimmed()}")
+        choose("Reset Terminal")
+        h.until("the first terminal to be empty", lambda: "goes" not in h.text(first))
+        expect("stays" in h.text(second), "the other terminal was reset too")
+
+        # A zoomed pane can be restored, but not split.
+        on_header(second)
+        choose("Zoom Pane")
+        h.until("the pane to fill the tab", lambda: not h.pane(first)["on_screen"])
+        labels = on_header(second)
+        expect("Restore Pane" in labels and "Zoom Pane" not in labels, f"a zoomed pane can't be restored: {labels}")
+        expect(dimmed() == ["Split Right", "Split Down"], f"dimmed when zoomed: {dimmed()}")
+        choose("Restore Pane")
+        h.until("both panes", lambda: h.pane(first)["on_screen"])
+
+        on_header(second)
+        choose("Float Pane")
+        h.until("the pane to float", lambda: h.pane(second)["floating"])
+        time.sleep(0.3)
+        labels = on_header(second)
+        expect("Dock Pane" in labels and "Minimize Floating Pane" in labels,
+               f"the menu of a floating pane is not as expected: {labels}")
+        choose("Dock Pane")
+        h.until("the pane to go back", lambda: not h.pane(second)["floating"])
+
+        # Hosts.
+        host_id = h.api("hosts.put", {"host": {"label": "menu-off", "endpoints": ["http://127.0.0.1:1"]}})["host"]["id"]
+        h.do("client.sidebar.toggle")
+        h.do("client.sidebar.filter.focus")
+        h.type("pane-menus")
+        h.until("the host in the sidebar",
+                lambda: "menu-off" in [row["text"] for row in h.state()["sidebar_rows"]]
+                and h.state()["sidebar_filter"] == "pane-menus")
+        time.sleep(0.3)
+
+        def on_host(label):
+            x, y, _, height = next(row for row in h.state()["sidebar_rows"] if row["text"] == label)["bounds"]
+            return right_click(x + 60, y + height / 2)
+
+        def closed():
+            h.key("Escape")
+            h.until("the menu to close", lambda: not h.state()["menu"])
+
+        labels = on_host("This Computer")
+        expect(labels == ["New Local Session"], f"the menu of this computer is not as expected: {labels}")
+        closed()
+        hosts = lambda: [host["label"] for host in h.state()["hosts"]]
+        order = hosts()
+        # Between tries, the host is offline.
+        for _ in range(20):
+            labels = on_host("menu-off")
+            if labels[0] == "Retry":
+                break
+            closed()
+            time.sleep(0.2)
+        expect(labels == ["Retry", "New Session on Host", "Disconnect", "Remove Host…"],
+               f"the menu of an offline host is not as expected: {labels}")
+        expect(dimmed() == ["New Session on Host"], f"dimmed for an offline host: {dimmed()}")
+        choose("Retry")
+        time.sleep(0.5)
+        expect(hosts() == order, f"Retry moved the host: {hosts()}")
+        on_host("menu-off")
+        choose("Disconnect")
+        time.sleep(0.3)
+        labels = on_host("menu-off")
+        expect(labels == ["Connect", "Remove Host…"], f"the menu of a paused host is not as expected: {labels}")
+        choose("Remove Host…")
+        h.until("the question", lambda: h.state()["dialog_open"])
+        time.sleep(0.5)
+        h.key("Escape")
+        h.until("the question to close", lambda: not h.state()["dialog_open"])
+        expect("menu-off" in hosts(), "Cancel removed the host")
+        on_host("menu-off")
+        choose("Remove Host…")
+        h.until("the question again", lambda: h.state()["dialog_open"])
+        time.sleep(0.5)
+        h.key("Return")
+        h.until("the host to go", lambda: "menu-off" not in hosts())
+        host_id = None
+    finally:
+        if host_id:
+            h.api("hosts.remove", {"id": host_id})
+        if h.state()["menu"]:
+            h.key("Escape")
         if h.state()["sidebar"]:
             h.do("client.sidebar.filter.focus")
             h.key("Escape")
@@ -2826,6 +2962,7 @@ TESTS = [
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
     ("toolbar-menu", test_toolbar_menu),
+    ("pane-and-host-menus", test_pane_and_host_menus),
     ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),
