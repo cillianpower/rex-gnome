@@ -1416,6 +1416,22 @@ def test_tab_and_pane_actions(h):
     h.until("Ctrl+Shift+Page Up to move the tab left", lambda: window_ids(h, session_id)[1] == third)
     h.do("client.tab.move.forward")
     h.until("the tab to move back", lambda: window_ids(h, session_id)[2] == third)
+
+    def shown_ids():
+        return [tab["window_id"] for host in h.state()["hosts"] for session in host["sessions"]
+                if session["session_id"] == session_id for tab in session["tabs"]]
+
+    def move_forward_twice():
+        """Moves the first tab to the end. The app moves a tab from where it
+        shows the tab, so the second move waits for the app to show the first."""
+        h.do("client.tab.move.forward")
+        h.until("the app to show the tab in the middle", lambda: shown_ids()[1] == third)
+        h.do("client.tab.move.forward")
+
+    # The app puts a tab that moves in the toolbar again, which ends a drag
+    # that has begun. So the drag waits for the app to show the move.
+    h.until("the app to show the tab at the end", lambda: shown_ids()[2] == third)
+    time.sleep(0.2)
     # Dragging the third tab onto the left half of the first puts it first.
     tabs = h.state()["tab_bounds"]
     x, y, w, hh = tabs[2]
@@ -1429,8 +1445,7 @@ def test_tab_and_pane_actions(h):
     time.sleep(0.2)
     h.xdo("mouseup", "1")
     h.until("the dragged tab to go first", lambda: window_ids(h, session_id)[0] == third)
-    h.do("client.tab.move.forward")
-    h.do("client.tab.move.forward")
+    move_forward_twice()
     h.until("the tab to go back to the end", lambda: window_ids(h, session_id)[2] == third)
     # With the sidebar shown, tabs are dragged there instead. The filter
     # leaves only this session's tabs, whatever other tests left behind.
@@ -1460,8 +1475,7 @@ def test_tab_and_pane_actions(h):
     h.until("Escape to clear the filter", lambda: h.state()["sidebar_filter"] == "")
     h.do("client.sidebar.toggle")
     h.until("the sidebar to hide", lambda: not h.state()["sidebar"])
-    h.do("client.tab.move.forward")
-    h.do("client.tab.move.forward")
+    move_forward_twice()
     h.until("the tab to go back to the end again", lambda: window_ids(h, session_id)[2] == third)
     h.do("client.tab.mute")
     h.until("the tab to be muted", lambda: third in h.state()["muted"])
@@ -2092,6 +2106,9 @@ def test_toolbar_menu(h):
                and "Pane Style › Compact" not in marks, f"the marks are not as expected: {marks}")
         choose("New Tab")
         h.until("the menu to open a tab", lambda: h.tabs(session_id)[0] == 2)
+        # The next click goes after the last tab, so the toolbar must show it.
+        h.until("the new tab in the toolbar", lambda: len(h.state()["tab_bounds"]) == 2)
+        time.sleep(0.2)
 
         on_toolbar()
         choose("Customize View › Pane Style › Compact")
@@ -2202,7 +2219,10 @@ def test_pane_and_host_menus(h):
         expect("Restore Pane" in labels and "Zoom Pane" not in labels, f"a zoomed pane can't be restored: {labels}")
         expect(dimmed() == ["Split Right", "Split Down"], f"dimmed when zoomed: {dimmed()}")
         choose("Restore Pane")
-        h.until("both panes", lambda: h.pane(first)["on_screen"])
+        # The next click goes on the header of the second pane, so the pane
+        # must be back beside the first.
+        h.until("both panes", lambda: h.pane(first)["on_screen"]
+                and h.pane(second)["bounds"][0] > h.pane(first)["bounds"][0] + 100)
 
         on_header(second)
         choose("Float Pane")
