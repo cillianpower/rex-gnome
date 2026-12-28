@@ -41,6 +41,17 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-28">
+      <description>
+        <p>Menus that stay open, and the colors of your system.</p>
+        <ul>
+          <li>Clicks and right-click menus work while a program changes its title.</li>
+          <li>Right-click menus with the rows of Rex for Mac, such as Move into Current Tab and Customize View.</li>
+          <li>Use System Colors gives the window and the terminals the colors of your other GTK apps.</li>
+          <li>Hosts have space between them in the sidebar, and no longer disappear.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-13">
       <description>
         <p>Closes most gaps with Rex for Mac.</p>

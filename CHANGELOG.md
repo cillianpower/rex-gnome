@@ -1,21 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-28
+
+### Colors
 
 - Use System Colors, in Settings > Interface. The window takes the colors of libadwaita in place of the theme's, so it follows the accent color, high contrast, and your own `gtk.css`. Terminals show the same background, and programs that ask for the background color learn it. It is off by default.
 - The `client.setting.interface.appearance.system_colors` action turns Use System Colors on and off.
-- The sidebar has space above each host. The names and icons of hosts, sessions, and tabs line up.
-- The sidebar in Settings has the colors of its dialog, not the colors of the theme.
-- A host in the host list with a socket address no longer counts as this computer. The other hosts disappeared from the sidebar when it connected.
+
+### Menus
+
 - Clicks and menus work while a program changes its title or a host tries to connect. Before, each change made the tabs and the sidebar rows again, which lost clicks and closed menus.
 - The menu of a session has Copy Session Link, Move Session Up, and Move Session Down. Collapse Other Sessions keeps the session that you clicked open.
-- The empty part of the toolbar and of the sidebar has a menu, with Customize View to change the color scheme, the toolbar, and the panes.
 - The menu of a tab has Move into Current Tab, which puts its panes beside the focused pane on screen, and Move to Session.
 - The menu of a tab has Mark as Read when the tab is unread. In the sidebar, its rows say Move Tab Up and Move Tab Down.
+- The empty part of the toolbar and of the sidebar has a menu, with Customize View to change the color scheme, the toolbar, and the panes.
 - The menus of a pane and a terminal have Reset Terminal. They follow the state of the pane, such as Restore Pane for a zoomed one.
 - The menu of a host has Retry when the host is offline. Remove Host… there removes the host that you clicked, after a question. Before, it opened a list of all hosts.
-- A host that you connect again keeps its place in the sidebar.
 - Rows of a menu that can't do anything now are dimmed.
+
+### Hosts and the sidebar
+
+- The sidebar has space above each host. The names and icons of hosts, sessions, and tabs line up.
+- A host in the host list with a socket address no longer counts as this computer. The other hosts disappeared from the sidebar when it connected.
+- A host that you connect again keeps its place in the sidebar.
+- The sidebar in Settings has the colors of its dialog, not the colors of the theme.
 
 ## 0.1.1 - 2026-12-13
 
