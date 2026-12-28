@@ -6,6 +6,7 @@ mod app_actions;
 mod askpass;
 mod cli;
 mod commands;
+mod edit_host;
 mod floating;
 mod host;
 mod keymap;

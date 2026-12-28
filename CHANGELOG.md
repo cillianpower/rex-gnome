@@ -11,6 +11,8 @@
 
 ### Hosts
 
+- Edit Host…, in the menu of a host and in Settings > Remote Hosts. It changes the address, the name, and the icon of a host. A new name or icon keeps the connection. A new address connects again, and the host keeps its place.
+- A host shows its icon from the list of hosts, in the sidebar and in Settings. Rex for Mac sets the same icons.
 - An `ssh://` host connects when your login shell there is fish, or another shell that is not a POSIX shell. Before, the host stayed offline, and the reason said only `ssh: ^~^`.
 - An `ssh://` host connects when the path of its server's socket has a space, as on a Mac. Before, `ssh` refused the path.
 

@@ -60,13 +60,18 @@ pub fn all() -> Vec<Rc<App>> {
 pub fn open_window(application: &adw::Application) -> Rc<App> {
     let app = App::new(application);
     match local_address() {
-        Some(address) => app.add_host("This Computer", address, None),
+        Some(address) => {
+            app.add_host("This Computer", address, None);
+        }
         None => tracing::error!("no local server: set REX_SERVER or XDG_RUNTIME_DIR"),
     }
     // The hosts the app keeps itself, for a machine with no Rex server.
     for host in crate::own_hosts::load() {
         match Address::parse(&host.address) {
-            Some(address) => app.add_host(&host.label, address, Some(host.list_id())),
+            Some(address) => {
+                app.add_host(&host.label, address, Some(host.list_id()))
+                    .set_look(&host.label, &host.icon);
+            }
             None => tracing::warn!(address = %host.address, "skipping a host with an address this app can't use"),
         }
     }
@@ -1051,7 +1056,7 @@ impl App {
     }
 
     /// Connects to a server and shows what is on it.
-    pub fn add_host(self: &Rc<Self>, label: &str, address: Address, list_id: Option<String>) {
+    pub fn add_host(self: &Rc<Self>, label: &str, address: Address, list_id: Option<String>) -> Rc<Host> {
         let info = ClientInfo {
             kind: "app".to_owned(),
             platform: "linux".to_owned(),
@@ -1068,6 +1073,7 @@ impl App {
             }
         });
         self.queue_refresh();
+        host
     }
 
     /// The name other clients know this app by: the one in the settings,
@@ -1088,7 +1094,7 @@ impl App {
     /// hosts, such as the ones added with `rex hosts add`. Only the local
     /// server's list counts, so that a remote host can't make the app
     /// connect elsewhere.
-    fn sync_hosts(self: &Rc<Self>, host: &Rc<Host>) {
+    pub(crate) fn sync_hosts(self: &Rc<Self>, host: &Rc<Host>) {
         if !host.is_local() {
             return;
         }
@@ -1102,7 +1108,8 @@ impl App {
                 return;
             };
             let entries = list.get("hosts").and_then(Value::as_array).cloned().unwrap_or_default();
-            let mut listed: Vec<(String, String, Address)> = Vec::new();
+            // The ID, the name, the icon, and the address of each host.
+            let mut listed: Vec<(String, String, String, Address)> = Vec::new();
             for entry in &entries {
                 let text = |name: &str| entry.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
                 // The first address this app can use.
@@ -1114,7 +1121,7 @@ impl App {
                     .filter_map(Value::as_str)
                     .find_map(Address::parse);
                 match address {
-                    Some(address) => listed.push((text("id"), text("label"), address)),
+                    Some(address) => listed.push((text("id"), text("label"), text("icon"), address)),
                     None => tracing::info!(host = %text("label"), "skipping a host with no address this app can use"),
                 }
             }
@@ -1131,10 +1138,20 @@ impl App {
                         !id.starts_with(crate::own_hosts::ID_PREFIX)
                             && !listed
                                 .iter()
-                                .any(|(listed_id, _, address)| listed_id == id && *address == host.address)
+                                .any(|(listed_id, _, _, address)| listed_id == id && *address == host.address)
                     })
                 })
                 .cloned()
+                .collect();
+            // Where each one was, so that a host with a new address
+            // keeps its place.
+            let places: Vec<(Option<String>, usize)> = app
+                .hosts
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|(_, host)| removed.iter().any(|removed| Rc::ptr_eq(removed, host)))
+                .map(|(place, host)| (host.list_id.clone(), place))
                 .collect();
             for host in &removed {
                 host.stop();
@@ -1143,10 +1160,25 @@ impl App {
                 .borrow_mut()
                 .retain(|host| !removed.iter().any(|removed| Rc::ptr_eq(removed, host)));
 
-            for (id, label, address) in listed {
-                let known = app.hosts.borrow().iter().any(|host| host.address == address);
-                if !known {
-                    app.add_host(&label, address, Some(id));
+            for (id, label, icon, address) in listed {
+                let known = app.hosts.borrow().iter().find(|host| host.address == address).cloned();
+                match known {
+                    // The list can give a host a new name or icon.
+                    Some(host) if host.list_id.as_deref() == Some(id.as_str()) => {
+                        host.set_look(&label, &icon);
+                    }
+                    Some(_) => {}
+                    None => {
+                        let place = places.iter().find(|(old, _)| old.as_deref() == Some(id.as_str()));
+                        app.add_host(&label, address, Some(id.clone())).set_look(&label, &icon);
+                        let mut hosts = app.hosts.borrow_mut();
+                        if let Some((_, place)) = place
+                            && *place < hosts.len()
+                            && let Some(added) = hosts.pop()
+                        {
+                            hosts.insert(*place, added);
+                        }
+                    }
                 }
             }
             app.queue_refresh();
@@ -1387,10 +1419,10 @@ impl App {
         content.append(&online);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         for host in self.hosts.borrow().iter() {
-            let check = gtk::CheckButton::with_label(&host.label);
-            check.set_active(!filter.hidden.contains(&host.label));
+            let check = gtk::CheckButton::with_label(&host.label());
+            check.set_active(!filter.hidden.contains(&host.label()));
             let weak = Rc::downgrade(self);
-            let label = host.label.clone();
+            let label = host.label();
             check.connect_toggled(move |check| {
                 if let Some(app) = weak.upgrade() {
                     {
@@ -1504,11 +1536,11 @@ impl App {
         let hosts = self.hosts.borrow().clone();
         let shown: Vec<&Rc<Host>> = hosts
             .iter()
-            .filter(|host| !host_filter.hidden.contains(&host.label))
+            .filter(|host| !host_filter.hidden.contains(&host.label()))
             .filter(|host| !host_filter.online_only || host.state() == ConnectionState::Connected)
             .collect();
         if shown.is_empty() && !hosts.is_empty() {
-            let text = if hosts.iter().all(|host| host_filter.hidden.contains(&host.label)) {
+            let text = if hosts.iter().all(|host| host_filter.hidden.contains(&host.label())) {
                 "No hosts are selected"
             } else {
                 "All hosts are offline"
@@ -1524,18 +1556,18 @@ impl App {
         for host in shown {
             let connected = host.state() == ConnectionState::Connected;
             // A filter looks in every host, collapsed or not.
-            let host_collapsed = filter.is_empty() && self.collapsed_hosts.borrow().contains(&host.label);
+            let host_collapsed = filter.is_empty() && self.collapsed_hosts.borrow().contains(&host.label());
             rows.push((
                 SidebarItem::Host(host.clone()),
                 SidebarLook {
-                    text: host.label.clone(),
+                    text: host.label(),
                     detail: match host.state() {
                         ConnectionState::Connected => String::new(),
                         ConnectionState::Connecting => "Connecting…".to_owned(),
                         ConnectionState::Disconnected(_) if host.is_paused() => "Disconnected".to_owned(),
                         ConnectionState::Disconnected(_) => "Offline".to_owned(),
                     },
-                    icon: "computer-symbolic",
+                    icon: host_icon(&host.icon()),
                     button: connected,
                     collapsed: host_collapsed,
                     ..SidebarLook::default()
@@ -1663,12 +1695,12 @@ impl App {
                     return;
                 };
                 let (mut folded, id) = match &item {
-                    SidebarItem::Host(host) => (app.collapsed_hosts.borrow_mut(), &host.label),
-                    SidebarItem::Session { session_id, .. } => (app.collapsed.borrow_mut(), session_id),
+                    SidebarItem::Host(host) => (app.collapsed_hosts.borrow_mut(), host.label()),
+                    SidebarItem::Session { session_id, .. } => (app.collapsed.borrow_mut(), session_id.clone()),
                     _ => return,
                 };
-                if !folded.remove(id) {
-                    folded.insert(id.clone());
+                if !folded.remove(&id) {
+                    folded.insert(id);
                 }
                 drop(folded);
                 app.queue_refresh();
@@ -1898,9 +1930,9 @@ impl App {
             return;
         };
         let host_text = match host.state() {
-            ConnectionState::Connected => host.label.clone(),
-            ConnectionState::Connecting => format!("{} · Connecting…", host.label),
-            ConnectionState::Disconnected(_) => format!("{} · Offline", host.label),
+            ConnectionState::Connected => host.label(),
+            ConnectionState::Connecting => format!("{} · Connecting…", host.label()),
+            ConnectionState::Disconnected(_) => format!("{} · Offline", host.label()),
         };
         self.host_label.set_text(&host_text);
         let Some(session) = host.session(&session_id) else {
@@ -2922,7 +2954,8 @@ impl App {
                     })
                     .collect();
                 json!({
-                    "label": host.label,
+                    "label": host.label(),
+                    "icon": host.icon(),
                     "local": host.is_local(),
                     "keymap_problems": host.keymap_problems(),
                     "state": match host.state() {
@@ -2990,7 +3023,7 @@ impl App {
             "settings": setting_values,
             "hosts": hosts,
             "selection": selection.as_ref().map(|selection| json!({
-                "host": selection.host.label,
+                "host": selection.host.label(),
                 "session_id": selection.session_id,
             })),
             "panes": panes,
@@ -3156,6 +3189,29 @@ const TAB_PREVIEW_LINES: usize = 12;
 const TAB_PREVIEW_COLUMNS: usize = 80;
 
 /// The icon for a tab or pane, from the program in front.
+/// The names that Rex for Mac gives the icons of hosts, each with what
+/// Edit Host calls it. The list of hosts keeps a name, so that every client
+/// shows the same kind of machine.
+pub(crate) const HOST_ICONS: &[(&str, &str)] = &[
+    ("globe", "Network"),
+    ("server.rack", "Server"),
+    ("cloud", "Cloud"),
+    ("macbook", "Laptop"),
+    ("macmini", "Mac mini"),
+    ("macstudio", "Mac Studio"),
+    ("desktopcomputer", "Desktop"),
+];
+
+/// The icon of this desktop for a host's icon in the list.
+pub(crate) fn host_icon(name: &str) -> &'static str {
+    match name {
+        "globe" => "network-workgroup-symbolic",
+        "server.rack" => "network-server-symbolic",
+        "cloud" => "weather-overcast-symbolic",
+        _ => "computer-symbolic",
+    }
+}
+
 pub(crate) fn program_icon(process: &str) -> &'static str {
     let name = process.rsplit('/').next().unwrap_or(process).trim_start_matches('-');
     // A versioned name such as python3.13 counts as its program.

@@ -19,6 +19,9 @@ pub struct OwnHost {
     pub label: String,
     /// The address as it was typed.
     pub address: String,
+    /// The name of the host's icon, as Rex for Mac names icons, or nothing.
+    #[serde(default)]
+    pub icon: String,
 }
 
 impl OwnHost {
@@ -58,12 +61,23 @@ pub fn add(label: &str, address: &str) -> OwnHost {
     let host = OwnHost {
         label: label.to_owned(),
         address: address.to_owned(),
+        icon: String::new(),
     };
     let mut hosts = load();
     hosts.retain(|other| other.address != address);
     hosts.push(host.clone());
     save(&hosts);
     host
+}
+
+/// Puts a host in place of the one with a list ID, where that one was.
+pub fn replace(list_id: &str, host: &OwnHost) {
+    let mut hosts = load();
+    match hosts.iter_mut().find(|other| other.list_id() == list_id) {
+        Some(other) => *other = host.clone(),
+        None => hosts.push(host.clone()),
+    }
+    save(&hosts);
 }
 
 /// Removes the host with a list ID that `OwnHost::list_id` made.

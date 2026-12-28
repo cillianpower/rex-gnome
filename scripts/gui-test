@@ -2544,7 +2544,7 @@ def test_pane_and_host_menus(h):
                 break
             closed()
             time.sleep(0.2)
-        expect(labels == ["Retry", "New Session on Host", "Disconnect", "Remove Host…"],
+        expect(labels == ["Retry", "New Session on Host", "Disconnect", "Edit Host…", "Remove Host…"],
                f"the menu of an offline host is not as expected: {labels}")
         expect(dimmed() == ["New Session on Host"], f"dimmed for an offline host: {dimmed()}")
         choose("Retry")
@@ -2554,7 +2554,8 @@ def test_pane_and_host_menus(h):
         choose("Disconnect")
         time.sleep(0.3)
         labels = on_host("menu-off")
-        expect(labels == ["Connect", "Remove Host…"], f"the menu of a paused host is not as expected: {labels}")
+        expect(labels == ["Connect", "Edit Host…", "Remove Host…"],
+               f"the menu of a paused host is not as expected: {labels}")
         choose("Remove Host…")
         h.until("the question", lambda: h.state()["dialog_open"])
         time.sleep(0.5)
@@ -2577,6 +2578,88 @@ def test_pane_and_host_menus(h):
             h.do("client.sidebar.filter.focus")
             h.key("Escape")
             h.do("client.sidebar.toggle")
+
+
+def test_edit_host(h):
+    """Changes the address, the name, and the icon of a host from its menu."""
+    h.fresh_session("edit-host")
+    host_id = h.api("hosts.put", {"host": {
+        "label": "edit-old", "icon": "server.rack", "added_from": "a test",
+        "endpoints": ["http://127.0.0.1:1", "http://127.0.0.1:2"]}})["host"]["id"]
+
+    def listed():
+        return next(host for host in h.api("hosts.list")["hosts"] if host["id"] == host_id)
+
+    def shown(label):
+        return next((host for host in h.state()["hosts"] if host["label"] == label), None)
+
+    def edit(label):
+        x, y, _, height = next(row for row in h.state()["sidebar_rows"] if row["text"] == label)["bounds"]
+        h.click(x + 60, y + height / 2, button=3)
+        menu = h.until("the menu of the host", lambda: h.state()["menu"])
+        expect("Edit Host…" in menu, f"the menu of a host has no Edit Host: {menu}")
+        h.action("menu-activate", "Edit Host…")
+        h.until("the Edit Host dialog", lambda: h.state()["dialog_open"])
+        time.sleep(0.5)
+
+    h.do("client.sidebar.toggle")
+    try:
+        h.do("client.sidebar.filter.focus")
+        h.type("edit-host")
+        h.until("the host in the sidebar",
+                lambda: "edit-old" in [row["text"] for row in h.state()["sidebar_rows"]]
+                and h.state()["sidebar_filter"] == "edit-host")
+        h.until("the app to take the icon from the list", lambda: shown("edit-old")["icon"] == "server.rack")
+        order = [host["label"] for host in h.state()["hosts"]]
+        time.sleep(0.3)
+
+        # The address has the keyboard, then the name. Return saves.
+        edit("edit-old")
+        h.shot("edit-host")
+        h.key("ctrl+a")
+        h.type("http://127.0.0.1:3")
+        h.key("Tab")
+        h.key("ctrl+a")
+        h.type("edit-new")
+        h.key("Return")
+        h.until("the dialog to close", lambda: not h.state()["dialog_open"])
+        h.until("the list to have the change", lambda: listed()["label"] == "edit-new")
+        host = listed()
+        expect(host["endpoints"] == ["http://127.0.0.1:3", "http://127.0.0.1:2"],
+               f"the addresses are not as expected: {host['endpoints']}")
+        expect(host["icon"] == "server.rack" and host["added_from"] == "a test",
+               f"the change lost what it did not show: {host}")
+        h.until("the app to show the new name", lambda: shown("edit-new") and not shown("edit-old"))
+        expect([host["label"] for host in h.state()["hosts"]] == [
+            "edit-new" if label == "edit-old" else label for label in order], "the host moved in the list")
+
+        # The icon is a choice. The last one is Desktop.
+        edit("edit-new")
+        h.key("Tab", "Tab", "space")
+        time.sleep(0.5)
+        h.key("End", "Return")
+        time.sleep(0.5)
+        h.key("shift+Tab", "Return")
+        h.until("the dialog to close after the icon", lambda: not h.state()["dialog_open"])
+        h.until("the list to have the icon", lambda: listed()["icon"] == "desktopcomputer")
+        h.until("the app to show the icon", lambda: shown("edit-new")["icon"] == "desktopcomputer")
+
+        # A host needs a name, so Save is off without one.
+        edit("edit-new")
+        h.key("Tab", "ctrl+a", "BackSpace", "Return")
+        time.sleep(0.5)
+        expect(h.state()["dialog_open"], "a host with no name was saved")
+        h.key("Escape")
+        h.until("the dialog to close on Escape", lambda: not h.state()["dialog_open"])
+        expect(listed()["label"] == "edit-new", "Cancel changed the host")
+    finally:
+        if h.state()["menu"] or h.state()["dialog_open"]:
+            h.key("Escape")
+        h.api("hosts.remove", {"id": host_id})
+        h.do("client.sidebar.filter.focus")
+        h.key("Escape")
+        h.do("client.sidebar.toggle")
+        h.focus_window()
 
 
 def test_busy_rows(h):
@@ -3288,6 +3371,7 @@ TESTS = [
     ("rex-links", test_rex_links),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),
+    ("edit-host", test_edit_host),
     ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),

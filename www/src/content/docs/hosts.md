@@ -20,6 +20,8 @@ rex hosts add devbox ssh://you@devbox
 
 **Add Remote Host…** in the command palette does the same thing.
 
+To change the address, the name, or the icon of a host, right click it in the sidebar and select **Edit Host…**.
+
 On a machine with no Rex server, the app keeps the hosts that you add in `~/.config/rex-gnome/hosts.json`.
 
 ## Addresses

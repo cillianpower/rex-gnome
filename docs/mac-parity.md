@@ -45,6 +45,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Key bindings | From `init.lua`, with sequences and modes. Shortcuts can also be recorded in the app. | Same. Recorded shortcuts go to the server as the `overrides` layer. |
 | Remote Control | Off by default. Other clients can run the app's actions when it is on. | Same. |
 | Hosts | Local, HTTPS, HTTP, and SSH, with prompts for passphrases and host keys. The app keeps its own list. | Same addresses, with the fallback for a bare host name and the account for a login server. The app is `ssh`'s askpass program, so `ssh` asks in a dialog. The list is the local server's, which the `rex` command shares. With no local server, the app keeps its own. |
+| Edit Host | A sheet with the URL, the name, the icon, and the port forwards of a host. Seven icons, such as Server and Cloud. | A dialog with the URL, the name, and the icon. The same seven icons by name, drawn with four pictures of the desktop. |
 | Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 64 of the 88, with the same names and arguments. Use System Colors has an action of its own. |
 | Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
 | Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
@@ -112,7 +113,8 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - The list of trusted links, and the setting for clipboard reads
 - The shell icon theme, and the extended theme palette
 - The Developer section of Settings
-- Edit Host in the menu of a host. Show in Finder, Quick Look, and Look Up in the menu of a terminal.
+- Show in Finder, Quick Look, and Look Up in the menu of a terminal
+- The port forwards of a host in Edit Host. Forward Port… and Close Port Forward… are actions of their own.
 - Pairing with a server from a `rex://pair` link
 
 These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.colors.display_p3`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.

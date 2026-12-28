@@ -606,7 +606,8 @@ impl App {
                 .section()
                 .row("Disconnect", on_host(|app, host| app.set_host_connected(host, false)))
         };
-        menu.row("Remove Host…", on_host(|app, host| app.confirm_remove_host(host)))
+        menu.row("Edit Host…", on_host(crate::edit_host::show))
+            .row("Remove Host…", on_host(|app, host| app.confirm_remove_host(host)))
     }
 
     /// The menu of the empty part of the toolbar and of the sidebar.

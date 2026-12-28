@@ -1232,7 +1232,7 @@ impl App {
             .filter_map(|host| {
                 let id = host.list_id.clone()?;
                 let weak = Rc::downgrade(self);
-                Some(Item::new(host.label.clone(), move || {
+                Some(Item::new(host.label(), move || {
                     let Some(app) = weak.upgrade() else {
                         return;
                     };
@@ -1277,7 +1277,7 @@ impl App {
             return;
         };
         let dialog = adw::AlertDialog::new(
-            Some(&format!("Remove {}?", host.label)),
+            Some(&format!("Remove {}?", host.label())),
             Some("Its sessions keep running. You can add the host again later."),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
@@ -1330,7 +1330,7 @@ impl App {
                     })
                     .shortcut(status)
                     .icon(if current { "object-select-symbolic" } else { "" })
-                    .group(host.label.clone()),
+                    .group(host.label()),
                 );
             }
         }

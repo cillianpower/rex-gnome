@@ -588,11 +588,28 @@ fn add_hosts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
             ConnectionState::Disconnected(reason) => format!("Offline: {reason}"),
         };
         let row = adw::ActionRow::builder()
-            .title(glib_escape(&host.label))
+            .title(glib_escape(&host.label()))
             .subtitle(glib_escape(&format!("{address}\n{state}")))
             .build();
-        row.add_prefix(&gtk::Image::from_icon_name("computer-symbolic"));
+        row.add_prefix(&gtk::Image::from_icon_name(crate::app::host_icon(&host.icon())));
         if !host.is_local() {
+            let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+            edit.set_tooltip_text(Some("Edit Host…"));
+            edit.add_css_class("flat");
+            edit.set_valign(gtk::Align::Center);
+            edit.connect_clicked(glib::clone!(
+                #[weak]
+                app,
+                #[weak]
+                dialog,
+                #[strong]
+                host,
+                move |_| {
+                    dialog.close();
+                    crate::edit_host::show(&app, &host);
+                }
+            ));
+            row.add_suffix(&edit);
             let connected = !host.is_paused();
             let toggle = gtk::Button::with_label(if connected { "Disconnect" } else { "Connect" });
             toggle.add_css_class("flat");

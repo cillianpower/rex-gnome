@@ -251,7 +251,9 @@ impl Drop for Host {
 }
 
 pub struct Host {
-    pub label: String,
+    /// The name and the icon of the host in its list. Edit Host changes
+    /// them, and the connection stays.
+    look: RefCell<(String, String)>,
     pub address: Address,
     /// The host's ID in the local server's host list. `None` for the local
     /// server itself.
@@ -288,7 +290,7 @@ impl Host {
             Address::Ssh(_) => None,
         };
         Rc::new_cyclic(|this| Self {
-            label: label.to_owned(),
+            look: RefCell::new((label.to_owned(), String::new())),
             address,
             list_id,
             endpoint: RefCell::new(endpoint),
@@ -306,6 +308,25 @@ impl Host {
             listener: RefCell::new(None),
             this: this.clone(),
         })
+    }
+
+    /// The name of the host in its list.
+    pub fn label(&self) -> String {
+        self.look.borrow().0.clone()
+    }
+
+    /// The name of the host's icon in its list, or nothing. Rex for Mac
+    /// writes the names of its own symbols there, such as `server.rack`.
+    pub fn icon(&self) -> String {
+        self.look.borrow().1.clone()
+    }
+
+    /// Takes a new name and icon from the list. Says whether either changed.
+    pub fn set_look(&self, label: &str, icon: &str) -> bool {
+        let mut look = self.look.borrow_mut();
+        let changed = look.0 != label || look.1 != icon;
+        *look = (label.to_owned(), icon.to_owned());
+        changed
     }
 
     /// Sets who hears about changes, and starts connecting.
@@ -475,7 +496,7 @@ impl Host {
             if self.stopped.get() {
                 break;
             }
-            tracing::info!(host = %self.label, %reason, "disconnected");
+            tracing::info!(host = %self.label(), %reason, "disconnected");
             self.client.replace(None);
             self.set_state(ConnectionState::Disconnected(reason));
             glib::timeout_future(delay).await;
@@ -617,7 +638,7 @@ impl Host {
                         })
                         .collect();
                     for problem in &problems {
-                        tracing::info!(host = %host.label, %problem, "key binding problem");
+                        tracing::info!(host = %host.label(), %problem, "key binding problem");
                     }
                     host.keymap.replace(Rc::new(Keymap::from_result(&result)));
                     // Say so once, not again each time the keymap loads.
@@ -628,7 +649,7 @@ impl Host {
                         host.emit(Change::KeymapProblems);
                     }
                 }
-                Err(error) => tracing::warn!(%error, host = %host.label, "could not read the key bindings"),
+                Err(error) => tracing::warn!(%error, host = %host.label(), "could not read the key bindings"),
             }
         });
     }

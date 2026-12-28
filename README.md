@@ -97,7 +97,7 @@ rex hosts add studio https://studio.example.ts.net
 rex hosts add devbox ssh://you@devbox
 ```
 
-Add Remote Host… in the command palette does the same thing. On a machine with no Rex server, the app keeps the hosts that you add in `~/.config/rex-gnome/hosts.json`.
+Add Remote Host… in the command palette does the same thing. To change the address, the name, or the icon of a host, right click it in the sidebar and select Edit Host…. On a machine with no Rex server, the app keeps the hosts that you add in `~/.config/rex-gnome/hosts.json`.
 
 An address can be a host name with no scheme, such as `studio.example.ts.net`. The app then tries HTTPS on port 443, HTTPS on port 7297, and HTTP on port 7297, in that order. To connect to a login server as an account, put the account before the host, as in `https://root@build.example.ts.net`.
 

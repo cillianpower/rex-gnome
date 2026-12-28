@@ -54,7 +54,7 @@ impl App {
                     .map(|host| {
                         let weak = Rc::downgrade(self);
                         let host = host.clone();
-                        Item::new(host.label.clone(), move || {
+                        Item::new(host.label(), move || {
                             if let Some(app) = weak.upgrade() {
                                 app.new_session(&host, None);
                             }
@@ -72,7 +72,7 @@ impl App {
                     .map(|host| {
                         let weak = Rc::downgrade(self);
                         let host_for_item = host.clone();
-                        Item::new(host.label.clone(), move || {
+                        Item::new(host.label(), move || {
                             if let Some(app) = weak.upgrade() {
                                 app.show_host(&host_for_item);
                             }
@@ -107,7 +107,7 @@ impl App {
                             .map(|host| {
                                 let weak = Rc::downgrade(self);
                                 let host_for_item = host.clone();
-                                Item::new(host.label.clone(), move || {
+                                Item::new(host.label(), move || {
                                     if let Some(app) = weak.upgrade() {
                                         app.set_host_connected(&host_for_item, connect);
                                     }
@@ -142,7 +142,7 @@ impl App {
         self.hosts
             .borrow()
             .iter()
-            .find(|host| host.label == wanted || host.list_id.as_deref() == Some(wanted))
+            .find(|host| host.label() == wanted || host.list_id.as_deref() == Some(wanted))
             .cloned()
     }
 
@@ -152,7 +152,7 @@ impl App {
         match first {
             Some(session_id) => self.select(host, &session_id),
             None if host.state() == ConnectionState::Connected => self.new_session(host, None),
-            None => self.toast(&format!("{} is not connected.", host.label)),
+            None => self.toast(&format!("{} is not connected.", host.label())),
         }
     }
 
@@ -302,7 +302,7 @@ impl App {
                             app.select(&host_for_item, &session_id);
                         }
                     })
-                    .detail(host.label.clone())
+                    .detail(host.label())
                     .group("Sessions"),
                 );
             }
@@ -407,7 +407,7 @@ impl App {
             return Vec::new();
         };
         recent_paths_file()
-            .get(&host.label)
+            .get(host.label())
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -427,7 +427,7 @@ impl App {
         paths.insert(0, path.to_owned());
         paths.truncate(MOST);
         let mut all = recent_paths_file();
-        all[host.label.as_str()] = json!(paths);
+        all[host.label().as_str()] = json!(paths);
         let file = glib::user_config_dir().join("rex-gnome/recent-paths.json");
         if let Some(directory) = file.parent() {
             let _ = std::fs::create_dir_all(directory);
@@ -984,7 +984,7 @@ impl App {
             }
         };
         let stdout = child.stdout.take();
-        let label = format!("{target} on {}", host.label);
+        let label = format!("{target} on {}", host.label());
         self.forwards.borrow_mut().push((label.clone(), child));
         let weak = Rc::downgrade(self);
         let task = crate::runtime::spawn(async move {

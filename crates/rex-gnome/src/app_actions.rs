@@ -247,7 +247,7 @@ impl App {
                 adw::micro_version(),
             );
             for host in hosts {
-                text.push_str(&format!("\n{}\n", host.label));
+                text.push_str(&format!("\n{}\n", host.label()));
                 let state = match host.state() {
                     ConnectionState::Connected => "connected".to_owned(),
                     ConnectionState::Connecting => "connecting".to_owned(),
@@ -372,7 +372,8 @@ impl App {
         // A stopped host doesn't start again, so a new one takes its place.
         let place = self.hosts.borrow().iter().position(|other| Rc::ptr_eq(other, host));
         self.hosts.borrow_mut().retain(|other| !Rc::ptr_eq(other, host));
-        self.add_host(&host.label, host.address.clone(), host.list_id.clone());
+        self.add_host(&host.label(), host.address.clone(), host.list_id.clone())
+            .set_look(&host.label(), &host.icon());
         let mut hosts = self.hosts.borrow_mut();
         if let Some(place) = place
             && let Some(added) = hosts.pop()
@@ -536,7 +537,7 @@ fn toggle_quick_terminal(from: &Rc<App>) {
             .hosts
             .borrow()
             .iter()
-            .find(|host| !wanted.is_empty() && host.label == wanted)
+            .find(|host| !wanted.is_empty() && host.label() == wanted)
             .cloned();
         if named.is_none() && !wanted.is_empty() && tries.get() < 30 {
             // The local server's host list may not have arrived yet.
