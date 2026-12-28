@@ -2942,7 +2942,10 @@ def test_ssh_host(h):
     """A host with an ssh:// address is reached through ssh."""
     if not shutil.which("sshd"):
         raise Failure("sshd is not installed")
-    remote = os.path.join(h.dir, "remote.sock")
+    # The path of the socket has a space, as the path of a server on a Mac
+    # has. The server gives the path as a URL, with %20 for the space.
+    os.makedirs(os.path.join(h.dir, "far away"))
+    remote = os.path.join(h.dir, "far away", "remote.sock")
     h.start_server("remote-server", socket=remote, state="remote-state")
     h.rex("new", "far-away", "--", *SHELL, socket=remote)
 
@@ -2952,6 +2955,23 @@ def test_ssh_host(h):
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(h.dir, "client_key"))
     shutil.copy(os.path.join(h.dir, "client_key.pub"), os.path.join(h.dir, "authorized_keys"))
     os.chmod(os.path.join(h.dir, "authorized_keys"), 0o600)
+    # The login shell of an account can be one that is not a POSIX shell,
+    # such as fish, and ssh gives it the app's command. Fish stands in for
+    # that here if it is installed, and else a script that takes the words
+    # of sh for an error, as fish does.
+    login_shell = os.path.join(h.dir, "login-shell")
+    with open(login_shell, "w") as file:
+        file.write("""#!/bin/sh
+if command -v fish >/dev/null 2>&1; then
+  exec fish -c "$SSH_ORIGINAL_COMMAND"
+fi
+case "$SSH_ORIGINAL_COMMAND" in
+  "sh -c '"*) ;;
+  *"; do "*|*"; then "*) echo "login-shell: Missing end to balance this for loop" >&2; exit 127 ;;
+esac
+exec sh -c "$SSH_ORIGINAL_COMMAND"
+""")
+    os.chmod(login_shell, 0o755)
     with open(os.path.join(h.dir, "sshd_config"), "w") as file:
         file.write(f"""Port {port}
 ListenAddress 127.0.0.1
@@ -2963,7 +2983,8 @@ UsePAM no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AllowStreamLocalForwarding yes
-SetEnv REX_SERVER=unix://{remote} PATH={os.path.dirname(REX)}:/usr/bin:/bin
+ForceCommand {login_shell}
+SetEnv REX_SERVER=unix://{remote.replace(" ", "%20")} PATH={os.path.dirname(REX)}:/usr/bin:/bin
 """)
     h.spawn("sshd", [shutil.which("sshd"), "-D", "-e", "-f", os.path.join(h.dir, "sshd_config")])
     with open(os.path.join(h.dir, "ssh_config"), "w") as file:

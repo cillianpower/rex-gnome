@@ -54,7 +54,7 @@ impl RexLink {
 }
 
 /// Turns each `%XX` of a part of a URL back into its byte.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

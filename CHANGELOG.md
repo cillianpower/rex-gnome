@@ -9,6 +9,11 @@
 - The desktop gives `rex://` links to the app, and starts the app for one. A `rex://` link in a terminal opens with Ctrl+click, and asks nothing.
 - A `rex://pair` link shows a message. The app can't pair with a server from a link yet.
 
+### Hosts
+
+- An `ssh://` host connects when your login shell there is fish, or another shell that is not a POSIX shell. Before, the host stayed offline, and the reason said only `ssh: ^~^`.
+- An `ssh://` host connects when the path of its server's socket has a space, as on a Mac. Before, `ssh` refused the path.
+
 ### Sidebar
 
 - The row of a host has a button that collapses the host, which hides its sessions. The row of a session has one that hides its tabs. The buttons show when the pointer is on the row.

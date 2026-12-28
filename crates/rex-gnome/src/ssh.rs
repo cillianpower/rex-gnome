@@ -23,8 +23,17 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Finds `rex` on the other machine and asks it where the server listens.
 /// A non-interactive shell often has a short PATH, so the usual install
-/// locations are tried too.
+/// locations are tried too. `whoami_command` wraps this in single quotes, so
+/// it must have no single quote and no backslash of its own.
 const WHOAMI_SCRIPT: &str = r#"for rex in rex "$HOME/.local/bin/rex" /usr/local/bin/rex /opt/homebrew/bin/rex "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"; do if command -v "$rex" >/dev/null 2>&1; then exec "$rex" whoami --json; fi; done; echo "rex not found on the host" >&2; exit 127"#;
+
+/// The command that runs `WHOAMI_SCRIPT` on the other machine. `ssh` gives
+/// its command to the login shell of the account there, which need not be a
+/// POSIX shell: fish takes `for … do` for an error. So the command names
+/// `sh` to run the script. Single quotes mean the same to sh, fish, and csh.
+fn whoami_command() -> String {
+    format!("sh -c '{WHOAMI_SCRIPT}'")
+}
 
 /// Where `ssh` should log in, from an `ssh://` address.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -132,7 +141,7 @@ async fn remote_socket(target: &SshTarget) -> Result<String, String> {
     let output = ssh_command(target)
         .arg("--")
         .arg(&target.destination)
-        .arg(WHOAMI_SCRIPT)
+        .arg(whoami_command())
         .output()
         .await
         .map_err(|error| format!("could not run ssh: {error}"))?;
@@ -145,11 +154,22 @@ async fn remote_socket(target: &SshTarget) -> Result<String, String> {
         .get("endpoint")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
+    socket_path(endpoint).ok_or_else(|| format!("the host's server listens on {endpoint}, not a socket"))
+}
+
+/// The path of the socket in a `unix://` address. The address is a URL, so
+/// a space in the path is `%20` there, as in the path of a server on a Mac.
+fn socket_path(endpoint: &str) -> Option<String> {
     endpoint
         .strip_prefix("unix://")
         .filter(|path| path.starts_with('/'))
-        .map(str::to_owned)
-        .ok_or_else(|| format!("the host's server listens on {endpoint}, not a socket"))
+        .map(crate::links::percent_decode)
+}
+
+/// A socket path as `-L` takes it. `ssh` reads a `%` there as the start of
+/// a token such as `%h`, and `%%` as the character.
+fn forward_path(path: &str) -> String {
+    path.replace('%', "%%")
 }
 
 /// A path for a new local socket, in a directory only the user can read.
@@ -182,7 +202,11 @@ pub async fn open(target: SshTarget) -> Result<Tunnel, String> {
         .args(["-o", "ServerAliveInterval=15"])
         .args(["-o", "ServerAliveCountMax=3"])
         .arg("-L")
-        .arg(format!("{}:{remote}", socket.display()))
+        .arg(format!(
+            "{}:{}",
+            forward_path(&socket.display().to_string()),
+            forward_path(&remote)
+        ))
         .arg("--")
         .arg(&target.destination)
         .stdout(Stdio::null())
@@ -240,6 +264,31 @@ mod tests {
         assert_eq!(SshTarget::parse("ssh://-oProxyCommand=x"), None);
         assert_eq!(SshTarget::parse("ssh://dev box"), None);
         assert_eq!(SshTarget::parse("ssh://devbox:notaport"), None);
+    }
+
+    #[test]
+    fn runs_the_script_with_sh_whatever_the_login_shell() {
+        // What would end the single quotes, or mean something inside them
+        // to a shell that is not sh.
+        assert!(!WHOAMI_SCRIPT.contains(['\'', '\\']));
+        let command = whoami_command();
+        assert!(command.starts_with("sh -c 'for rex in "));
+        assert!(command.ends_with("exit 127'"));
+    }
+
+    #[test]
+    fn reads_a_socket_path_with_a_space() {
+        assert_eq!(
+            socket_path("unix:///run/user/1000/rex/server.sock").as_deref(),
+            Some("/run/user/1000/rex/server.sock")
+        );
+        assert_eq!(
+            socket_path("unix:///Users/ann/Library/Application%20Support/rex/server.sock").as_deref(),
+            Some("/Users/ann/Library/Application Support/rex/server.sock")
+        );
+        assert_eq!(socket_path("https://studio.example"), None);
+        assert_eq!(socket_path("unix://relative.sock"), None);
+        assert_eq!(forward_path("/tmp/50% done/s.sock"), "/tmp/50%% done/s.sock");
     }
 
     #[test]
