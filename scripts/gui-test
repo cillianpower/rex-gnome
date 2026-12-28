@@ -2129,6 +2129,100 @@ def test_closing_tabs(h):
         h.rex("session", "kill", other, check=False)
 
 
+def test_rex_links(h):
+    """Opens rex:// links to a session, a tab, a pane, and Settings, as the desktop gives them to the app."""
+    first, _ = h.fresh_session("links-one")
+    created = h.rexj("new", "links-two", "--", *SHELL)
+    other = created["session_id"]
+    first_window = created["initial_windows"][0]["window_id"]
+    first_block = created["initial_windows"][0]["block_ids"][0]
+    h.rex("window", "new", "-s", other, "--", *SHELL)
+    h.until("the second tab to be the active one",
+            lambda: h.inspect(other)["active_window_id"] not in (None, first_window))
+
+    def open_link(url):
+        # A second copy of the app hands the link to the first, and ends.
+        subprocess.run([APP, url], env=h.app_env(), check=True, timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def selected():
+        return h.state()["selection"]["session_id"]
+
+    try:
+        open_link(f"rex://session/{other}")
+        h.until("a link to show its session", lambda: selected() == other)
+        expect(h.inspect(other)["active_window_id"] != first_window, "a link to a session changed its tab")
+
+        open_link(f"rex://session/{first}")
+        h.until("a link to show the first session", lambda: selected() == first)
+
+        # A link that names a tab and a pane, with the encoding a browser gives it.
+        h.rex("split", "-s", other, "-b", first_block, "--", *SHELL)
+        added = h.until("the split", lambda: [
+            block for window in h.inspect(other)["windows"] if window["window_id"] == first_window
+            for block in blocks_of(window) if block != first_block])[0]
+        h.until("the new pane to have the focus", lambda: focused_block(h, other, first_window) == added)
+        link = f"rex://session/{other}?window_id={first_window}&block_id={first_block}".replace("session:", "session%3A")
+        open_link(link)
+        h.until("a link to show its session again", lambda: selected() == other)
+        h.until("a link to show its tab", lambda: h.inspect(other)["active_window_id"] == first_window)
+        h.until("a link to focus its pane", lambda: focused_block(h, other, first_window) == first_block)
+
+        # A link in a terminal opens the same way, and asks nothing.
+        h.do("client.url.open", {"url": f"rex://session/{first}"})
+        h.until("a link from a terminal to show its session", lambda: selected() == first)
+        expect(not h.state()["dialog_open"], "a rex:// link asked before it opened")
+
+        open_link("rex://session/session:00000000-0000-7000-8000-000000000000")
+        h.until("a toast for a session that no host has",
+                lambda: "No host has the session" in h.state()["last_toast"], timeout=10)
+        expect(selected() == first, "a link to no session changed the session")
+
+        open_link("rex://pair?a=rxAQ&n=studio&t=token")
+        h.until("a toast for a pairing link", lambda: "pair" in h.state()["last_toast"])
+
+        open_link("rex://settings/terminal")
+        h.until("a link to open Settings", lambda: h.state()["dialog_open"])
+        time.sleep(0.5)
+        h.shot("link-settings")
+        h.key("Escape")
+        h.until("Settings to close", lambda: not h.state()["dialog_open"])
+
+        open_link("rex://nothing/here")
+        time.sleep(0.5)
+        expect(selected() == first and not h.state()["dialog_open"], "a link that asks nothing did something")
+    finally:
+        if h.state()["dialog_open"]:
+            h.key("Escape")
+        h.focus_window()
+        h.rex("session", "kill", other, check=False)
+
+
+def blocks_of(window):
+    """The IDs of the blocks in a window of `session inspect`."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("block_id") and "rect" in node:
+                found.append(node["block_id"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk([layer.get("layout") for layer in window["layers"]])
+    return found
+
+
+def focused_block(h, session_id, window_id):
+    for window in h.inspect(session_id)["windows"]:
+        if window["window_id"] == window_id:
+            return window.get("focused_block_id")
+    return None
+
+
 def test_toolbar_menu(h):
     """Opens the menu of the empty toolbar and the empty sidebar, and changes the view from it."""
     session_id, _ = h.fresh_session("toolbar-menu")
@@ -3046,6 +3140,7 @@ TESTS = [
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
     ("closing-tabs", test_closing_tabs),
+    ("rex-links", test_rex_links),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),
     ("busy-rows", test_busy_rows),

@@ -1,6 +1,6 @@
 # How rex-gnome compares with Rex for Mac
 
-rex-gnome aims to feel familiar to Rex for Mac users, with GNOME parts. This page compares the two apps. The Mac measurements come from Rex 1.0.0 (build 2275). The clicks on tabs come from Rex 1.0.2 (build 2522).
+rex-gnome aims to feel familiar to Rex for Mac users, with GNOME parts. This page compares the two apps. The Mac measurements come from Rex 1.0.0 (build 2275). The links, the actions, and the clicks on tabs come from Rex 1.0.2 (build 2522).
 
 Sizes are in points, from the accessibility tree and screenshots of the Mac app. Colors are from the opaque "Classic" interface style, which suits GTK better than the glass styles.
 
@@ -47,6 +47,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 63 of the 86, with the same names and arguments. Use System Colors has an action of its own. |
 | Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
 | Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
+| Links to the app | `rex://session/…` shows a session, and a tab and a pane of it. `rex://settings/…` opens Settings. `rex://pair?…` pairs the device with a server. | Same for sessions and Settings. The desktop gives the links to the app through its launcher. A pairing link shows a message. |
 | Themes | 41 built in, and import from Ghostty and iTerm. The theme colors the window too. | 34 built in from open source themes, Ghostty theme files, and import from Ghostty and iTerm. The theme colors the window too. Rex's own themes are its artwork, so they are not included. |
 | Zoom | The pane fills the tab. | Same. |
 | Floating panes | Drawn over the layout. Can be moved, resized, and minimized into chips. | Same: moved by the header, resized by the right and bottom edges, minimized into chips. |
@@ -111,6 +112,6 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - The shell icon theme, and the extended theme palette
 - The Developer section of Settings
 - Edit Host in the menu of a host. Show in Finder, Quick Look, and Look Up in the menu of a terminal.
-- Links to a session. The menu of a session copies one, but this app does not open it.
+- Pairing with a server from a `rex://pair` link
 
 These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.

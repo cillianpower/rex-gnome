@@ -283,6 +283,17 @@ These are documented, but cost time when missed.
 - Rex for Mac links to a session as `rex://session/` and the session's whole
   ID, such as `rex://session/session:01234567-89ab-cdef-0123-456789abcdef`.
   The link does not say which host has the session.
+- Rex for Mac 1.0.2 opens these `rex://` links. Its log names what it does
+  with each one.
+  - `rex://session/ID?window_id=WINDOW&block_id=BLOCK` shows the session, the
+    window, and the block. Both arguments are optional. It does not read
+    `window` or `block`, or IDs after the session's in the path.
+  - A session that no host has changes nothing, and so does `rex://session/`.
+  - `rex://settings` opens Settings, and `rex://settings/terminal` opens a
+    section of it.
+  - `rex://pair?a=…&n=…&t=…` is the pairing link of `server.pairing.open`. `n`
+    is the name of the server. `a` holds where a device reaches the server.
+  - It ignores any other `rex://` link.
 - Nothing reports a device asking to pair. The pairing dialog calls
   `server.status` once a second while it is open.
 - The `com.superlogical.terminal.upload_begin` stream's direction isn't

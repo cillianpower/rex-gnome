@@ -183,6 +183,8 @@ pub struct App {
     host_filter: RefCell<HostFilter>,
     /// The links opened, for the state dump.
     pub(crate) opened_links: RefCell<Vec<String>>,
+    /// A link to a session that no host has yet, and when the link came.
+    pub(crate) session_link: RefCell<Option<(crate::links::RexLink, std::time::Instant)>>,
     /// How many panes each tab had when it was last shown, by window ID.
     pane_counts: RefCell<HashMap<String, usize>>,
     /// The client label that the hosts were last told.
@@ -416,6 +418,7 @@ impl App {
             sidebar_activity: Cell::new(false),
             host_filter: RefCell::default(),
             opened_links: RefCell::default(),
+            session_link: RefCell::default(),
             pane_counts: RefCell::default(),
             applied_label: RefCell::new(applied_label),
             current_toast: RefCell::default(),
@@ -1282,6 +1285,7 @@ impl App {
     }
 
     pub(crate) fn refresh(self: &Rc<Self>) {
+        self.follow_session_link();
         self.fix_selection();
         self.refresh_sidebar();
         self.refresh_toolbar();

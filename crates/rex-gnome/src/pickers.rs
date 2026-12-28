@@ -2,6 +2,7 @@
 //! directories and paths, where a pane goes, hosts, links, and ports.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -10,8 +11,15 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::cli;
 use crate::host::{ConnectionState, Host, display_path};
+use crate::links::RexLink;
 use crate::palette::Item;
 use crate::perform::{ActionError, ActionResult};
+
+/// How long a link to a session waits for the list of hosts to come.
+const SESSION_LINK_GRACE: Duration = Duration::from_secs(3);
+
+/// How long a link to a session waits for hosts that are connecting.
+const SESSION_LINK_WAIT: Duration = Duration::from_secs(15);
 
 /// What the directory picker does with the path chosen.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,15 +156,90 @@ impl App {
         }
     }
 
-    /// Opens a URL with the app the desktop uses for it.
-    /// Opens a link from a terminal. A web address opens at once. A link
-    /// that starts another app, such as an `ssh://` link, opens as the
-    /// settings say: after asking, always, or never.
+    /// Opens a `rex://` link: a session, with a tab and a pane of it if the
+    /// link names them, or a section of Settings.
+    pub(crate) fn open_rex_link(self: &Rc<Self>, url: &str) {
+        match RexLink::parse(url) {
+            Some(link @ RexLink::Session { .. }) => {
+                self.session_link.replace(Some((link, Instant::now())));
+                // A host that is still connecting can have the session. So
+                // can a host that the list of hosts has yet to name.
+                for wait in [SESSION_LINK_GRACE, SESSION_LINK_WAIT] {
+                    let weak = Rc::downgrade(self);
+                    glib::timeout_add_local_once(wait + Duration::from_millis(50), move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.follow_session_link();
+                        }
+                    });
+                }
+                self.follow_session_link();
+            }
+            Some(RexLink::Settings(section)) => match section {
+                Some(section) => crate::preferences::show_page(self, &section),
+                None => crate::preferences::show(self),
+            },
+            Some(RexLink::Pair) => {
+                self.toast("This app can’t pair with a server from a link. Add the host by its address.")
+            }
+            Some(RexLink::Other) => {}
+            None => tracing::warn!(url, "not a rex:// link"),
+        }
+    }
+
+    /// Shows the session of a link once a host has it. Gives up when every
+    /// host has answered and none has it.
+    pub(crate) fn follow_session_link(self: &Rc<Self>) {
+        let Some((
+            RexLink::Session {
+                session_id,
+                window_id,
+                block_id,
+            },
+            since,
+        )) = self.session_link.borrow().clone()
+        else {
+            return;
+        };
+        let hosts = self.hosts.borrow().clone();
+        let Some(host) = hosts.iter().find(|host| host.session(&session_id).is_some()) else {
+            let connecting = hosts.iter().any(|host| host.state() == ConnectionState::Connecting);
+            let waited = since.elapsed();
+            if waited >= SESSION_LINK_WAIT || (waited >= SESSION_LINK_GRACE && !connecting) {
+                self.session_link.replace(None);
+                self.toast("No host has the session of that link.");
+            }
+            return;
+        };
+        self.session_link.replace(None);
+        // A link can be older than the tab or the pane that it names.
+        let (has_window, has_block) = host.session(&session_id).map_or((false, false), |session| {
+            (
+                window_id.as_ref().is_some_and(|id| session.window(id).is_some()),
+                block_id.as_ref().is_some_and(|id| session.blocks.contains_key(id)),
+            )
+        });
+        self.select(host, &session_id);
+        if let Some(window_id) = window_id.filter(|_| has_window) {
+            self.focus_tab(&window_id);
+        }
+        if let Some(block_id) = block_id.filter(|_| has_block) {
+            self.focus_block(&block_id);
+        }
+    }
+
+    /// Opens a link from a terminal. A web address opens at once, and so
+    /// does a `rex://` link, which this app opens itself. A link that
+    /// starts another app, such as an `ssh://` link, opens as the settings
+    /// say: after asking, always, or never.
     pub(crate) fn open_link(self: &Rc<Self>, url: &str) {
         let scheme = url
             .split_once(':')
             .map_or("", |(scheme, _)| scheme)
             .to_ascii_lowercase();
+        if scheme == "rex" {
+            self.open_rex_link(url);
+            return;
+        }
         if matches!(scheme.as_str(), "http" | "https" | "") {
             self.open_url(url);
             return;

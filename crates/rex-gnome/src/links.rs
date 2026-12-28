@@ -1,7 +1,81 @@
 //! Finding URLs in a terminal's text, for opening them with Ctrl+click and
-//! listing them.
+//! listing them, and reading the `rex://` links that the app opens itself.
 
-const SCHEMES: &[&str] = &["https://", "http://", "file://", "ftp://", "ssh://", "mailto:"];
+const SCHEMES: &[&str] = &[
+    "https://", "http://", "file://", "ftp://", "ssh://", "rex://", "mailto:",
+];
+
+/// What a `rex://` link asks the app to do. Rex for Mac opens the same links.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RexLink {
+    /// `rex://session/ID`, which can name a tab and a pane of the session
+    /// with `window_id` and `block_id`. The link does not name a host.
+    Session {
+        session_id: String,
+        window_id: Option<String>,
+        block_id: Option<String>,
+    },
+    /// `rex://settings`, with the name of a section after it or not.
+    Settings(Option<String>),
+    /// `rex://pair`, which pairs a device with a server.
+    Pair,
+    /// A link that asks for nothing the app knows.
+    Other,
+}
+
+impl RexLink {
+    /// Reads a link. A link with another scheme is not one of these.
+    pub fn parse(url: &str) -> Option<Self> {
+        let scheme = url.get(..6)?;
+        if !scheme.eq_ignore_ascii_case("rex://") {
+            return None;
+        }
+        let rest = url[6..].split('#').next().unwrap_or_default();
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut parts = path.split('/').filter(|part| !part.is_empty()).map(percent_decode);
+        let argument = |name: &str| {
+            query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(key, value)| *key == name && !value.is_empty())
+                .map(|(_, value)| percent_decode(value))
+        };
+        Some(match (parts.next().as_deref(), parts.next()) {
+            (Some("session"), Some(session_id)) => Self::Session {
+                session_id,
+                window_id: argument("window_id"),
+                block_id: argument("block_id"),
+            },
+            (Some("settings"), section) => Self::Settings(section),
+            (Some("pair"), _) => Self::Pair,
+            _ => Self::Other,
+        })
+    }
+}
+
+/// Turns each `%XX` of a part of a URL back into its byte.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = text
+            .get(index + 1..index + 3)
+            .filter(|_| bytes[index] == b'%')
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match byte {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
 
 /// The characters that end a URL in running text.
 fn ends_url(c: char) -> bool {
@@ -85,6 +159,39 @@ mod tests {
         assert_eq!(url_in_row(&line, 10).as_deref(), Some("https://example.com/a?b=1"));
         assert_eq!(url_in_row(&line, 1), None);
         assert_eq!(url_starting_at(&line, 4).as_deref(), Some("https://example.com/a?b=1"));
+    }
+
+    #[test]
+    fn reads_rex_links() {
+        let session = |session_id: &str, window_id: Option<&str>, block_id: Option<&str>| RexLink::Session {
+            session_id: session_id.to_owned(),
+            window_id: window_id.map(str::to_owned),
+            block_id: block_id.map(str::to_owned),
+        };
+        assert_eq!(
+            RexLink::parse("rex://session/session:0123"),
+            Some(session("session:0123", None, None))
+        );
+        assert_eq!(
+            RexLink::parse("REX://session/session%3A0123?block_id=block:b&window_id=window%3Aa&x=1#top"),
+            Some(session("session:0123", Some("window:a"), Some("block:b")))
+        );
+        assert_eq!(
+            RexLink::parse("rex://session/s?window_id="),
+            Some(session("s", None, None))
+        );
+        assert_eq!(RexLink::parse("rex://session/"), Some(RexLink::Other));
+        assert_eq!(RexLink::parse("rex://settings"), Some(RexLink::Settings(None)));
+        assert_eq!(
+            RexLink::parse("rex://settings/server"),
+            Some(RexLink::Settings(Some("server".to_owned())))
+        );
+        assert_eq!(RexLink::parse("rex://pair?a=rx&n=studio&t=x"), Some(RexLink::Pair));
+        assert_eq!(RexLink::parse("rex://"), Some(RexLink::Other));
+        assert_eq!(RexLink::parse("rex://what/ever"), Some(RexLink::Other));
+        assert_eq!(RexLink::parse("https://example.com/session/x"), None);
+        assert_eq!(RexLink::parse("rex"), None);
+        assert_eq!(percent_decode("50%25 %zz %4"), "50% %zz %4");
     }
 
     #[test]

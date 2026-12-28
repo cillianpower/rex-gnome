@@ -74,6 +74,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Tabs above or below the panes, or in a sidebar on the left or right. A toolbar that hides. | |
 | Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks | Picture previews of tabs |
 | More windows, and a quick terminal | A key that shows the quick terminal from any app |
+| `rex://` links to a session, a tab, a pane, and a section of Settings | Pairing with a server from a `rex://pair` link |
 | Settings in nine sections, and a `client.setting` action for each setting that Rex for Mac has one for | Some settings of Rex for Mac. [docs/mac-parity.md](docs/mac-parity.md) lists them. |
 | 34 built-in themes, and themes in Ghostty and iTerm formats | Rex's own 41 themes, which are Superlogical's artwork |
 | Actions that other clients run, such as `rex -C CLIENT do …` | |
@@ -100,6 +101,21 @@ Add Remote Host… in the command palette does the same thing. On a machine with
 An address can be a host name with no scheme, such as `studio.example.ts.net`. The app then tries HTTPS on port 443, HTTPS on port 7297, and HTTP on port 7297, in that order. To connect to a login server as an account, put the account before the host, as in `https://root@build.example.ts.net`.
 
 The app reaches an `ssh://` host through your own `ssh`, with your keys, agent, `ssh_config`, and `known_hosts`. When `ssh` asks for a passphrase or about a new host key, the app shows the question in a dialog.
+
+### Links
+
+The app opens `rex://` links, as Rex for Mac does. The desktop starts the app for one, or gives it to the app that runs.
+
+```sh
+xdg-open 'rex://session/session:01234567-89ab-cdef-0123-456789abcdef'
+xdg-open 'rex://settings/terminal'
+```
+
+- `rex://session/ID` shows the session with that ID, on the host that has it. Copy Session Link in the menu of a session copies this link.
+- `rex://session/ID?window_id=WINDOW&block_id=BLOCK` also shows a tab of the session and gives a pane the focus. Each of the two is optional.
+- `rex://settings` opens Settings. `rex://settings/SECTION` opens a section: `server`, `general`, `hosts`, `interface`, `themes`, `terminal`, `shortcuts`, `integrations`, or `notifications`.
+
+A link does not name a host. The app looks for the session on each host, and waits up to 15 seconds for hosts that are still connecting.
 
 ### Settings and themes
 

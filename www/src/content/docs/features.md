@@ -24,6 +24,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 - Tabs above or below the panes, or in a sidebar on the left or right, and a toolbar that hides
 - Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks
 - More windows, and a quick terminal
+- `rex://` links to a session, a tab, a pane, and a section of Settings
 - Settings in nine sections, and a `client.setting` action for each setting that Rex for Mac has one for
 - 34 built-in themes, and themes in Ghostty and iTerm formats
 - Actions that other clients run, such as `rex -C CLIENT do …`
@@ -40,6 +41,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Files | Quick Look previews of files |
 | Tabs | Picture previews of tabs |
 | Quick terminal | A key that shows it from any app |
+| Links | Pairing with a server from a `rex://pair` link |
 | Settings | Some settings of Rex for Mac |
 | Themes | Rex's own 41 themes, which are Superlogical's artwork |
 

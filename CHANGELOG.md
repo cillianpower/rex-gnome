@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Links
+
+- The app opens `rex://` links, as Rex for Mac does. `rex://session/` and a session's ID shows the session. `window_id` and `block_id` in the link name a tab and a pane of it. The link that Copy Session Link copies is one of these.
+- `rex://settings` opens Settings, and `rex://settings/terminal` opens a section of it.
+- The desktop gives `rex://` links to the app, and starts the app for one. A `rex://` link in a terminal opens with Ctrl+click, and asks nothing.
+- A `rex://pair` link shows a message. The app can't pair with a server from a link yet.
+
 ### Tabs
 
 - A middle click closes a tab of the toolbar. Before, the header bar took the click on Wayland, and nothing happened.

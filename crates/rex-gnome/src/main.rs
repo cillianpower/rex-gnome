@@ -69,23 +69,36 @@ fn main() -> glib::ExitCode {
     let application = adw::Application::builder()
         .application_id(app_id)
         .resource_base_path(RESOURCE_PATH)
+        // The desktop starts the app with a `rex://` link to open one.
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     // GTK is ready once the application has started.
     application.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
-    application.connect_activate(move |application| {
-        if let Some(app) = app::current() {
-            app.present();
-            return;
-        }
-        // The first run, before any settings are saved, shows the
-        // walkthrough.
-        let first_run = !settings::Settings::path().exists();
-        let app = app::open_window(application);
-        app.present();
-        if first_run {
-            app.settings.borrow().save();
-            onboarding::show(&app);
+    application.connect_activate(|application| {
+        show_window(application);
+    });
+    application.connect_open(|application, files, _| {
+        let app = show_window(application);
+        for file in files {
+            app.open_rex_link(&file.uri());
         }
     });
     application.run()
+}
+
+/// Brings the window forward, and makes it first on the app's first run.
+fn show_window(application: &adw::Application) -> std::rc::Rc<app::App> {
+    if let Some(app) = app::current() {
+        app.present();
+        return app;
+    }
+    // The first run, before any settings are saved, shows the walkthrough.
+    let first_run = !settings::Settings::path().exists();
+    let app = app::open_window(application);
+    app.present();
+    if first_run {
+        app.settings.borrow().save();
+        onboarding::show(&app);
+    }
+    app
 }
