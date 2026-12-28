@@ -160,6 +160,10 @@ pub struct Settings {
     /// How many seconds a closed pane or tab can be brought back for. Zero
     /// turns Undo Close off.
     pub undo_close_secs: f64,
+    /// When closing a tab, a pane, or a session asks first: `never`,
+    /// `automatic` for only while a program there reports a status, or
+    /// `always`.
+    pub confirm_close: String,
     /// Whether Ctrl+J and Ctrl+K move through lists.
     pub list_vim_keys: bool,
 
@@ -287,6 +291,7 @@ impl Default for Settings {
             use_gestures: true,
             chip_corner: "bottom_right".to_owned(),
             undo_close_secs: 60.0,
+            confirm_close: "automatic".to_owned(),
             list_vim_keys: true,
             copy_on_select: false,
             selection_foreground: "theme".to_owned(),
@@ -834,6 +839,15 @@ pub static DEFS: &[SettingDef] = &[
             ("top_right", "Top Right"),
             ("top_left", "Top Left")
         ]
+    ),
+    choice!(
+        "interface.undo_close.confirm",
+        "Confirm Before Closing",
+        "Ask before closing a tab, a pane, or a session. Automatic asks only while a program there is working, waits for you, or has just finished.",
+        GENERAL,
+        "confirm-close",
+        confirm_close,
+        &[("never", "Never"), ("automatic", "Automatic"), ("always", "Always")]
     ),
     number!(
         "",

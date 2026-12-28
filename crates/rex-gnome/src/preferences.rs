@@ -60,9 +60,12 @@ const SECTIONS: &[Section] = &[
                 entries: &[Setting("general/client-label"), Setting("general/remote-control")],
             },
             Group {
-                title: "Undo Close",
+                title: "Closing",
                 description: "",
-                entries: &[Setting("general/undo-close-seconds")],
+                entries: &[
+                    Setting("interface.undo_close.confirm"),
+                    Setting("general/undo-close-seconds"),
+                ],
             },
         ],
         more: None,

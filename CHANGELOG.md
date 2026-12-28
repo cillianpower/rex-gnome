@@ -9,6 +9,11 @@
 - The desktop gives `rex://` links to the app, and starts the app for one. A `rex://` link in a terminal opens with Ctrl+click, and asks nothing.
 - A `rex://pair` link shows a message. The app can't pair with a server from a link yet.
 
+### Closing
+
+- Confirm Before Closing, in Settings > General. Closing a tab, a pane, or a session asks first while a program there is working, waits for you, or has just finished. The question names the program. The setting can also ask always, or never.
+- The `client.setting.interface.undo_close.confirm` action changes the setting, with the name and the arguments of Rex for Mac.
+
 ### Tabs
 
 - A middle click closes a tab of the toolbar. Before, the header bar took the click on Wayland, and nothing happened.

@@ -2129,6 +2129,70 @@ def test_closing_tabs(h):
         h.rex("session", "kill", other, check=False)
 
 
+def test_confirm_before_closing(h):
+    """Asks before it closes a tab with a program at work, and as the Confirm Before Closing setting says."""
+    session_id, _ = h.fresh_session("confirm")
+    setting = "client.setting.interface.undo_close.confirm"
+
+    def window_ids():
+        return [window["window_id"] for window in h.inspect(session_id)["windows"]]
+
+    def new_tab():
+        count = h.tabs(session_id)[0]
+        h.do("client.tab.new")
+        h.until("a new tab", lambda: h.tabs(session_id)[0] == count + 1)
+
+    def answer(key):
+        h.until("a question before the close", lambda: h.state()["dialog_open"])
+        time.sleep(0.3)
+        h.key(key)
+        h.until("the question to go", lambda: not h.state()["dialog_open"])
+
+    try:
+        # A tab with nothing at work closes at once.
+        new_tab()
+        h.do("client.tab.close")
+        h.until("an idle tab to close", lambda: h.tabs(session_id)[0] == 1)
+        expect(not h.state()["dialog_open"], "an idle tab asked before it closed")
+
+        h.enter(r"""bash -c 'printf "\e]7501;state=working:app=demo\e\\\\"; sleep 60'""")
+        h.until("the tab to show the program at work",
+                lambda: any(t["status"] == "working" for host in h.state()["hosts"]
+                            for s in host["sessions"] if s["session_id"] == session_id for t in s["tabs"]))
+        busy = window_ids()[0]
+        new_tab()
+        h.do("client.tab.close", {"window_id": busy})
+        answer("Escape")
+        time.sleep(0.3)
+        expect(busy in window_ids(), "Cancel closed the tab")
+        h.do("client.tab.close", {"window_id": busy})
+        answer("Return")
+        h.until("the tab to close after the question", lambda: busy not in window_ids())
+
+        # Always asks for an idle pane too, and Never asks for nothing.
+        h.do(setting, {"value": "always"})
+        new_tab()
+        h.do("pane.close")
+        answer("Return")
+        h.until("the pane to close after the question", lambda: h.tabs(session_id)[0] == 1)
+
+        h.do(setting, {"value": "never"})
+        h.enter(r"""bash -c 'printf "\e]7501;state=working:app=demo\e\\\\"; sleep 60'""")
+        h.until("the tab to show the program at work again",
+                lambda: any(t["status"] == "working" for host in h.state()["hosts"]
+                            for s in host["sessions"] if s["session_id"] == session_id for t in s["tabs"]))
+        busy = window_ids()[0]
+        new_tab()
+        h.do("client.tab.close", {"window_id": busy})
+        h.until("the tab to close with no question", lambda: busy not in window_ids())
+        expect(not h.state()["dialog_open"], "Never asked before it closed a tab")
+    finally:
+        if h.state()["dialog_open"]:
+            h.key("Escape")
+        h.do(setting, {"value": "automatic"})
+        h.focus_window()
+
+
 def test_rex_links(h):
     """Opens rex:// links to a session, a tab, a pane, and Settings, as the desktop gives them to the app."""
     first, _ = h.fresh_session("links-one")
@@ -3140,6 +3204,7 @@ TESTS = [
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
     ("closing-tabs", test_closing_tabs),
+    ("confirm-before-closing", test_confirm_before_closing),
     ("rex-links", test_rex_links),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),

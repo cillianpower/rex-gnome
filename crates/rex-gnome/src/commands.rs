@@ -382,14 +382,35 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let (client, _) = self.need_target()?;
-        for window_id in others {
-            self.send(
-                &client,
-                "session.close_window",
-                json!({"session_id": session_id, "window_id": window_id}),
-            );
-        }
+        self.need_target()?;
+        let block_ids: Vec<String> = host
+            .session(&session_id)
+            .map(|session| {
+                session
+                    .view
+                    .windows
+                    .iter()
+                    .filter(|other| other.window_id != window.window_id)
+                    .flat_map(|other| other.blocks().map(|block| block.block_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let id = session_id.clone();
+        self.confirm_close(
+            "Close the Other Tabs?",
+            &host,
+            &session_id,
+            &block_ids,
+            move |app, client| {
+                for window_id in &others {
+                    app.send(
+                        client,
+                        "session.close_window",
+                        json!({"session_id": id, "window_id": window_id}),
+                    );
+                }
+            },
+        );
         Ok(Value::Null)
     }
 
@@ -766,19 +787,29 @@ impl App {
     }
 
     fn close_other_panes(self: &Rc<Self>) -> ActionResult {
-        let (_, session_id, window) = self.active_window()?;
+        let (host, session_id, window) = self.active_window()?;
         let keep = window
             .focused_block_id
             .clone()
             .ok_or_else(|| ActionError::new("conflict", "No pane has the focus."))?;
-        let (client, _) = self.need_target()?;
-        for block in window.blocks().filter(|block| block.block_id != keep) {
-            self.send(
-                &client,
-                "block.close",
-                json!({"session_id": session_id, "block_id": block.block_id}),
-            );
-        }
+        self.need_target()?;
+        let others: Vec<String> = window
+            .blocks()
+            .map(|block| block.block_id.clone())
+            .filter(|block_id| *block_id != keep)
+            .collect();
+        let (id, block_ids) = (session_id.clone(), others.clone());
+        self.confirm_close(
+            "Close the Other Panes?",
+            &host,
+            &session_id,
+            &block_ids,
+            move |app, client| {
+                for block_id in &others {
+                    app.send(client, "block.close", json!({"session_id": id, "block_id": block_id}));
+                }
+            },
+        );
         Ok(Value::Null)
     }
 

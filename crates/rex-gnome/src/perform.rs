@@ -456,12 +456,10 @@ impl App {
             "session.previous" => self.step_session(-1),
             "session.rename" => self.rename_session(),
             "session.close" => {
-                let (client, session_id) = self.need_target()?;
-                self.send(
-                    &client,
-                    "session.destroy",
-                    self.undoable(&client, json!({"session_id": session_id})),
-                );
+                self.need_target()?;
+                if let Some((host, session_id)) = self.selected() {
+                    self.close_session(&host, &session_id);
+                }
             }
             "session.undo_close" => {
                 let (client, _) = self.need_target()?;
@@ -847,9 +845,6 @@ impl App {
         let Some((host, session_id)) = self.selected() else {
             return;
         };
-        let Some(client) = host.client() else {
-            return;
-        };
         let (block_id, is_last_block) = {
             let Some(session) = host.session(&session_id) else {
                 return;
@@ -865,19 +860,29 @@ impl App {
                 window.blocks().count() <= 1 && session.view.windows.len() <= 1,
             )
         };
-        if is_last_block && self.settings.borrow().close_empty_sessions {
-            self.send(
-                &client,
-                "session.destroy",
-                self.undoable(&client, json!({"session_id": session_id})),
-            );
-        } else {
-            self.send(
-                &client,
-                "block.close",
-                self.undoable(&client, json!({"session_id": session_id, "block_id": block_id})),
-            );
-        }
+        let block_ids = [block_id.clone()];
+        let id = session_id.clone();
+        self.confirm_close(
+            "Close This Pane?",
+            &host,
+            &session_id,
+            &block_ids,
+            move |app, client| {
+                if is_last_block && app.settings.borrow().close_empty_sessions {
+                    app.send(
+                        client,
+                        "session.destroy",
+                        app.undoable(client, json!({"session_id": id})),
+                    );
+                } else {
+                    app.send(
+                        client,
+                        "block.close",
+                        app.undoable(client, json!({"session_id": id, "block_id": block_id})),
+                    );
+                }
+            },
+        );
     }
 
     pub(crate) fn close_tab(self: &Rc<Self>, window_id: Option<&str>) {
@@ -895,28 +900,115 @@ impl App {
 
     /// Closes a tab of any session, on screen or not.
     pub(crate) fn close_tab_of(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, window_id: &str) {
-        let Some(client) = host.client() else {
-            return;
-        };
-        let is_last = {
+        let (block_ids, is_last) = {
             let Some(session) = host.session(session_id) else {
                 return;
             };
-            session.view.windows.len() <= 1
+            let Some(window) = session.window(window_id) else {
+                return;
+            };
+            let block_ids: Vec<String> = window.blocks().map(|block| block.block_id.clone()).collect();
+            (block_ids, session.view.windows.len() <= 1)
         };
-        if is_last && self.settings.borrow().close_empty_sessions {
-            self.send(
-                &client,
-                "session.destroy",
-                self.undoable(&client, json!({"session_id": session_id})),
-            );
-        } else {
-            self.send(
-                &client,
-                "session.close_window",
-                self.undoable(&client, json!({"session_id": session_id, "window_id": window_id})),
-            );
+        let (id, window_id) = (session_id.to_owned(), window_id.to_owned());
+        self.confirm_close("Close This Tab?", host, session_id, &block_ids, move |app, client| {
+            if is_last && app.settings.borrow().close_empty_sessions {
+                app.send(
+                    client,
+                    "session.destroy",
+                    app.undoable(client, json!({"session_id": id})),
+                );
+            } else {
+                app.send(
+                    client,
+                    "session.close_window",
+                    app.undoable(client, json!({"session_id": id, "window_id": window_id})),
+                );
+            }
+        });
+    }
+
+    /// Ends a session and every program in it.
+    pub(crate) fn close_session(self: &Rc<Self>, host: &Rc<Host>, session_id: &str) {
+        let block_ids: Vec<String> = host
+            .session(session_id)
+            .map(|session| session.blocks.keys().cloned().collect())
+            .unwrap_or_default();
+        let id = session_id.to_owned();
+        self.confirm_close(
+            "Close This Session?",
+            host,
+            session_id,
+            &block_ids,
+            move |app, client| {
+                app.send(
+                    client,
+                    "session.destroy",
+                    app.undoable(client, json!({"session_id": id})),
+                );
+            },
+        );
+    }
+
+    /// Runs `close` at once, or after a question, as the Confirm Before
+    /// Closing setting says. `block_ids` are the panes that the close ends.
+    pub(crate) fn confirm_close(
+        self: &Rc<Self>,
+        question: &str,
+        host: &Rc<Host>,
+        session_id: &str,
+        block_ids: &[String],
+        close: impl Fn(&Rc<App>, &ControlClient) + 'static,
+    ) {
+        let Some(client) = host.client() else {
+            return;
+        };
+        // The program that most wants attention, and what it reports.
+        let busy = host.session(session_id).and_then(|session| {
+            block_ids
+                .iter()
+                .filter_map(|block_id| session.blocks.get(block_id))
+                .filter_map(|meta| meta.status().map(|status| (meta, status)))
+                .max_by_key(|(_, status)| status.urgency())
+                .map(|(meta, status)| {
+                    let program = if meta.process.is_empty() {
+                        "A program"
+                    } else {
+                        meta.process.as_str()
+                    };
+                    let reports = match status.state.as_str() {
+                        "working" => "is working",
+                        "blocked" => "waits for you",
+                        "error" => "has just failed",
+                        _ => "has just finished",
+                    };
+                    format!("{program} {reports}.")
+                })
+        });
+        let policy = self.settings.borrow().confirm_close.clone();
+        let asks = match policy.as_str() {
+            "never" => false,
+            "always" => true,
+            _ => busy.is_some(),
+        };
+        if !asks {
+            close(self, &client);
+            return;
         }
+        let dialog = adw::AlertDialog::new(Some(question), busy.as_deref());
+        dialog.add_responses(&[("cancel", "Cancel"), ("close", "Close")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("close"));
+        dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        let host = host.clone();
+        dialog.connect_response(Some("close"), move |_, _| {
+            // The host can have gone away while the question was open.
+            if let (Some(app), Some(client)) = (weak.upgrade(), host.client()) {
+                close(&app, &client);
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 
     pub(crate) fn new_session(self: &Rc<Self>, host: &Rc<Host>, label: Option<String>) {

@@ -32,6 +32,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | --- | --- | --- |
 | New tab | Opens in the focused pane's directory, with no menu. | Same. |
 | Close | Closes the pane. The last pane closes the tab, and the last tab ends the session. | Same. |
+| Confirm before closing | Never, always, or only while a program there is working, waits for you, or has just finished. | Same, for a tab, a pane, a session, and the rows that close the others. The question names the program and what it reports. |
 | Tab title | The window's label, or the program and directory when the label is the default. | Same. |
 | Rename | In the palette, with a row that restores the default title. | Same. |
 | Ownership | The app in use owns the blocks on screen, which sets their size and colors. | Claims the visible blocks when the window becomes active. |
@@ -44,7 +45,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Key bindings | From `init.lua`, with sequences and modes. Shortcuts can also be recorded in the app. | Same. Recorded shortcuts go to the server as the `overrides` layer. |
 | Remote Control | Off by default. Other clients can run the app's actions when it is on. | Same. |
 | Hosts | Local, HTTPS, HTTP, and SSH, with prompts for passphrases and host keys. The app keeps its own list. | Same addresses, with the fallback for a bare host name and the account for a login server. The app is `ssh`'s askpass program, so `ssh` asks in a dialog. The list is the local server's, which the `rex` command shares. With no local server, the app keeps its own. |
-| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 63 of the 86, with the same names and arguments. Use System Colors has an action of its own. |
+| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 64 of the 88, with the same names and arguments. Use System Colors has an action of its own. |
 | Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
 | Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
 | Links to the app | `rex://session/…` shows a session, and a tab and a pane of it. `rex://settings/…` opens Settings. `rex://pair?…` pairs the device with a server. | Same for sessions and Settings. The desktop gives the links to the app through its launcher. A pairing link shows a message. |
@@ -114,4 +115,4 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - Edit Host in the menu of a host. Show in Finder, Quick Look, and Look Up in the menu of a terminal.
 - Pairing with a server from a `rex://pair` link
 
-These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.
+These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.animation.style`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.colors.display_p3`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.scrolling.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.

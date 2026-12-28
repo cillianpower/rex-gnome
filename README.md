@@ -73,6 +73,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Command palette, Go to Anything, session picker, Activity, and a sidebar with filters for tabs and hosts | |
 | Tabs above or below the panes, or in a sidebar on the left or right. A toolbar that hides. | |
 | Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks | Picture previews of tabs |
+| A question before a close that ends a program at work, and Undo Close | |
 | More windows, and a quick terminal | A key that shows the quick terminal from any app |
 | `rex://` links to a session, a tab, a pane, and a section of Settings | Pairing with a server from a `rex://pair` link |
 | Settings in nine sections, and a `client.setting` action for each setting that Rex for Mac has one for | Some settings of Rex for Mac. [docs/mac-parity.md](docs/mac-parity.md) lists them. |
