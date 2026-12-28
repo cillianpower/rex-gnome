@@ -23,6 +23,12 @@ struct Row {
     enabled: bool,
 }
 
+#[derive(Clone)]
+enum Entry {
+    Row(Row),
+    Submenu(String, Menu),
+}
+
 /// The menu that is open.
 pub(crate) struct OpenMenu {
     rows: Vec<Row>,
@@ -31,7 +37,7 @@ pub(crate) struct OpenMenu {
 
 impl OpenMenu {
     /// The rows on screen, for tests. There are none if the menu's window
-    /// went away.
+    /// went away. A row of a submenu has the submenu's name before its own.
     pub fn labels(&self) -> Vec<String> {
         self.labels_where(|_| true)
     }
@@ -52,10 +58,10 @@ impl OpenMenu {
     }
 }
 
-/// A menu: sections of rows, each a label and what it does.
-#[derive(Default)]
+/// A menu: sections of rows, each a label and what it does, or a submenu.
+#[derive(Clone, Default)]
 pub(crate) struct Menu {
-    sections: Vec<Vec<Row>>,
+    sections: Vec<Vec<Entry>>,
 }
 
 impl Menu {
@@ -75,16 +81,26 @@ impl Menu {
     }
 
     /// Adds a row that is dimmed unless a condition holds.
-    pub fn row_enabled(mut self, enabled: bool, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
-        if self.sections.is_empty() {
-            self.sections.push(Vec::new());
+    pub fn row_enabled(self, enabled: bool, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
+        self.entry(Entry::Row(Row {
+            label: label.to_owned(),
+            run: Rc::new(run),
+            enabled,
+        }))
+    }
+
+    /// Adds a row that opens another menu, unless that menu has no rows.
+    pub fn submenu(self, label: &str, menu: Menu) -> Self {
+        if menu.rows().is_empty() {
+            return self;
         }
-        if let Some(section) = self.sections.last_mut() {
-            section.push(Row {
-                label: label.to_owned(),
-                run: Rc::new(run),
-                enabled,
-            });
+        self.entry(Entry::Submenu(label.to_owned(), menu))
+    }
+
+    fn entry(mut self, entry: Entry) -> Self {
+        match self.sections.last_mut() {
+            Some(section) => section.push(entry),
+            None => self.sections.push(vec![entry]),
         }
         self
     }
@@ -100,7 +116,47 @@ impl Menu {
     }
 
     fn rows(&self) -> Vec<Row> {
-        self.sections.iter().flatten().cloned().collect()
+        let mut rows = Vec::new();
+        for entry in self.sections.iter().flatten() {
+            match entry {
+                Entry::Row(row) => rows.push(row.clone()),
+                Entry::Submenu(label, menu) => rows.extend(menu.rows().into_iter().map(|row| Row {
+                    label: format!("{label} › {}", row.label),
+                    ..row
+                })),
+            }
+        }
+        rows
+    }
+
+    /// The menu as GTK takes it. Each row gets an action in `actions`.
+    fn model(&self, app: &Rc<App>, actions: &gio::SimpleActionGroup) -> gio::Menu {
+        let model = gio::Menu::new();
+        for section in self.sections.iter().filter(|section| !section.is_empty()) {
+            let part = gio::Menu::new();
+            for entry in section {
+                let row = match entry {
+                    Entry::Row(row) => row,
+                    Entry::Submenu(label, menu) => {
+                        part.append_submenu(Some(label), &menu.model(app, actions));
+                        continue;
+                    }
+                };
+                let name = format!("row{}", actions.list_actions().len());
+                let action = gio::SimpleAction::new(&name, None);
+                action.set_enabled(row.enabled);
+                let (weak, run) = (Rc::downgrade(app), row.run.clone());
+                action.connect_activate(move |_, _| {
+                    if let Some(app) = weak.upgrade() {
+                        run(&app);
+                    }
+                });
+                actions.add_action(&action);
+                part.append(Some(&row.label), Some(&format!("menu.{name}")));
+            }
+            model.append_section(None, &part);
+        }
+        model
     }
 }
 
@@ -132,27 +188,8 @@ impl App {
         if rows.is_empty() {
             return;
         }
-        let model = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
-        let mut index = 0;
-        for section in menu.sections.iter().filter(|section| !section.is_empty()) {
-            let part = gio::Menu::new();
-            for row in section {
-                let name = format!("row{index}");
-                index += 1;
-                let action = gio::SimpleAction::new(&name, None);
-                action.set_enabled(row.enabled);
-                let (weak, run) = (Rc::downgrade(self), row.run.clone());
-                action.connect_activate(move |_, _| {
-                    if let Some(app) = weak.upgrade() {
-                        run(&app);
-                    }
-                });
-                actions.add_action(&action);
-                part.append(Some(&row.label), Some(&format!("menu.{name}")));
-            }
-            model.append_section(None, &part);
-        }
+        let model = menu.model(self, &actions);
 
         let popover = gtk::PopoverMenu::from_model(Some(&model));
         popover.insert_action_group("menu", Some(&actions));
@@ -258,21 +295,27 @@ impl App {
                 });
             }
         };
+        let into_current = {
+            let (host, session_id, window_id) = (host.clone(), session_id.to_owned(), window_id.to_owned());
+            move |app: &Rc<App>| app.move_tab_into_current(&host, &session_id, &window_id)
+        };
+        // A tab can only go to a session on its own host.
+        let mut sessions = Menu::new();
+        for other in host.sessions().iter().filter(|other| other.id != session_id) {
+            let (host, from, window_id, to) = (
+                host.clone(),
+                session_id.to_owned(),
+                window_id.to_owned(),
+                other.id.clone(),
+            );
+            sessions = sessions.row(&other.label, move |app| {
+                app.move_tab_to(&host, &from, &window_id, &to);
+            });
+        }
         Menu::new()
             .row("Rename Tab…", then("client.tab.rename", Value::Null))
-            .row_enabled(!is_first, backward, then("client.tab.move.backward", Value::Null))
-            .row_enabled(!is_last, forward, then("client.tab.move.forward", Value::Null))
-            .row(
-                "Move Tab to New Window",
-                then("client.tab.move_to_new_window", id.clone()),
-            )
-            .section()
             .action(
-                if muted {
-                    "Unmute Notifications"
-                } else {
-                    "Mute Notifications"
-                },
+                if muted { "Unmute Tab" } else { "Mute Tab" },
                 "client.tab.mute",
                 id.clone(),
             )
@@ -280,6 +323,19 @@ impl App {
                 if unread { "Mark as Read" } else { "Mark as Unread" },
                 "client.tab.unread",
                 json!({"window_id": window_id, "unread": !unread}),
+            )
+            .section()
+            .row_enabled(!is_first, backward, then("client.tab.move.backward", Value::Null))
+            .row_enabled(!is_last, forward, then("client.tab.move.forward", Value::Null))
+            .row_if(
+                self.can_move_into_current(host, window_id),
+                "Move into Current Tab",
+                into_current,
+            )
+            .submenu("Move to Session", sessions)
+            .row(
+                "Move Tab to New Window",
+                then("client.tab.move_to_new_window", id.clone()),
             )
             .section()
             .row("Close Tab", then("client.tab.close", id))

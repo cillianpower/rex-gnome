@@ -1940,6 +1940,114 @@ def test_menus_and_sidebar(h):
                 h.rex("session", "kill", sess["session_id"], check=False)
 
 
+def test_tab_menu(h):
+    """Moves tabs into the tab on screen, and to other sessions, from a tab's menu."""
+    target, first = h.fresh_session("tabmenu-one")
+    created = h.rexj("new", "tabmenu-two", "--", *SHELL)
+    other = created["session_id"]
+    guest = created["initial_windows"][0]["block_ids"][0]
+    h.do("client.sidebar.toggle")
+    h.do("client.sidebar.filter.focus")
+    h.type("tabmenu")
+    h.until("only the two sessions", lambda: h.state()["sidebar_filter"] == "tabmenu"
+            and len(h.state()["sidebar_tab_bounds"]) == 2)
+
+    def window_ids_of(session_id):
+        return [window["window_id"] for window in h.inspect(session_id)["windows"]]
+
+    def open_menu(window_id):
+        h.until("the tab in the sidebar",
+                lambda: window_id in [tab["window_id"] for tab in h.state()["sidebar_tab_bounds"]])
+        time.sleep(0.2)
+        x, y, _, height = next(tab for tab in h.state()["sidebar_tab_bounds"]
+                               if tab["window_id"] == window_id)["bounds"]
+        h.click(x + 60, y + height / 2, button=3)
+        return h.until("the tab's menu", lambda: h.state()["menu"])
+
+    def choose(label):
+        expect(label in h.state()["menu"], f"the menu has no row {label}: {h.state()['menu']}")
+        h.action("menu-activate", label)
+
+    def across():
+        """The blocks of the tab on screen, from left to right, with their widths."""
+        window = next(window for window in h.inspect(target)["windows"] if window["window_id"] == shown)
+        tiled = [layer for layer in window["layers"] if layer["kind"] == "tiled"]
+        expect(len(window["layers"]) == 1 and len(tiled) == 1, "a pane still floats")
+        blocks = []
+
+        def walk(node):
+            if node.get("split"):
+                walk(node["split"]["before"])
+                walk(node["split"]["after"])
+            else:
+                blocks.append((node["block_id"], round(node["rect"][2], 3)))
+
+        walk(tiled[0]["layout"])
+        return [block_id for block_id, _ in blocks], [width for _, width in blocks]
+
+    try:
+        shown = window_ids_of(target)[0]
+        # Other tests can leave sessions behind, which the menu lists too.
+        labels = [label for label in open_menu(shown)
+                  if not label.startswith("Move to Session › ") or "tabmenu" in label]
+        expect(labels == ["Rename Tab…", "Mute Tab", "Mark as Unread", "Move Tab Up", "Move Tab Down",
+                          "Move to Session › tabmenu-two", "Move Tab to New Window", "Close Tab", "Close Other Tabs"],
+               f"the menu of the tab on screen is not as expected: {labels}")
+        h.key("Escape")
+        h.until("the menu to close", lambda: not h.state()["menu"])
+
+        # A tab with two panes side by side and one that floats.
+        h.do("client.tab.new")
+        h.until("the new tab", lambda: h.tabs(target) == (2, 1))
+        moving, second = window_ids_of(target)[1], h.blocks(target)[0][0]
+        h.until("its pane", lambda: h.pane(second)["on_screen"])
+        h.do("pane.split.right")
+        h.until("a second pane", lambda: len(h.blocks(target)[0]) == 2)
+        third = next(block for block in h.blocks(target)[0] if block != second)
+        h.do("pane.new_floating")
+        h.until("a floating pane", lambda: floating_layer(h, target) is not None)
+        floating = floating_layer(h, target)["blocks"][0]["block_id"]
+        h.api("session.focus_block", {"session_id": target, "block_id": third})
+        h.api("session.focus_window", {"session_id": target, "window_id": shown})
+        h.until("the first tab", lambda: h.tabs(target) == (2, 0))
+
+        open_menu(moving)
+        choose("Move into Current Tab")
+        h.until("the tab to join the one on screen", lambda: h.tabs(target) == (1, 0) and len(across()[0]) == 4)
+        # Its focused pane goes first, then the others in their order.
+        expect(across() == ([first, third, second, floating], [0.5, 0.25, 0.125, 0.125]),
+               f"the panes are not where they should be: {across()}")
+        h.until("the last pane that moved to have the focus", lambda: h.pane(floating)["has_keyboard_focus"])
+
+        # A tab of another session joins too, and can then not be in its own.
+        open_menu(window_ids_of(other)[0])
+        choose("Move into Current Tab")
+        h.until("the tab of the other session to join", lambda: guest in across()[0])
+        expect(across()[0][-1] == guest, f"the pane did not go beside the focused one: {across()}")
+
+        # A tab that is not on screen goes to another session, and the window stays.
+        third_session = h.rexj("new", "tabmenu-three", "--", *SHELL)["session_id"]
+        h.do("client.tab.new")
+        h.until("a second tab", lambda: h.tabs(target) == (2, 1))
+        extra = window_ids_of(target)[1]
+        h.do("client.tab.previous")
+        h.until("the first tab again", lambda: h.tabs(target) == (2, 0))
+        open_menu(extra)
+        choose("Move to Session › tabmenu-three")
+        h.until("the tab to go", lambda: extra in window_ids_of(third_session) and h.tabs(target)[0] == 1)
+        time.sleep(0.3)
+        expect(h.state()["selection"]["session_id"] == target, "the window left the session on screen")
+    finally:
+        if h.state()["menu"]:
+            h.key("Escape")
+        h.do("client.sidebar.filter.focus")
+        h.key("Escape")
+        h.do("client.sidebar.toggle")
+        for sess in h.rexj("ls")["sessions"]:
+            if sess["label"].startswith("tabmenu"):
+                h.rex("session", "kill", sess["session_id"], check=False)
+
+
 def test_busy_rows(h):
     """Clicks and menus work on rows and tabs while a program changes its title and a host tries to connect."""
     first, _ = h.fresh_session("busy-first")
@@ -2621,6 +2729,7 @@ TESTS = [
     ("sidebar-and-hosts", test_sidebar_and_hosts),
     ("terminal-settings", test_terminal_settings),
     ("menus-and-sidebar", test_menus_and_sidebar),
+    ("tab-menu", test_tab_menu),
     ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),

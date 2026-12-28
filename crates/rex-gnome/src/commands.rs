@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use ghostty_vt::Scroll;
 use gtk::prelude::*;
+use rex_protocol::control::CallError;
 use rex_protocol::types::{LayoutNode, Rect, WindowView};
 use serde_json::{Value, json};
 
@@ -472,6 +473,106 @@ impl App {
             }
         });
         Ok(Value::Null)
+    }
+
+    /// Whether a tab can join the tab on screen: it is another tab, on the
+    /// same host.
+    pub(crate) fn can_move_into_current(&self, host: &Rc<Host>, window_id: &str) -> bool {
+        self.active_window()
+            .is_ok_and(|(current_host, _, window)| Rc::ptr_eq(&current_host, host) && window.window_id != window_id)
+    }
+
+    /// Moves a tab's panes into the tab on screen, as Rex for Mac does. The
+    /// tab's focused pane takes the right half of the focused pane there.
+    /// Each other pane takes the right half of the one that moved before it.
+    pub(crate) fn move_tab_into_current(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, window_id: &str) {
+        let Ok((current_host, target, current)) = self.active_window() else {
+            return;
+        };
+        if !Rc::ptr_eq(&current_host, host) || current.window_id == window_id {
+            return;
+        }
+        let first_block = |window: &WindowView| window.blocks().next().map(|block| block.block_id.clone());
+        let Some(mut anchor) = current.focused_block_id.clone().or_else(|| first_block(&current)) else {
+            return;
+        };
+        let Some(client) = host.client() else {
+            return;
+        };
+        let mut blocks: Vec<String> = Vec::new();
+        if let Some(session) = host.session(session_id)
+            && let Some(window) = session.view.windows.iter().find(|window| window.window_id == window_id)
+        {
+            blocks.extend(window.blocks().map(|block| block.block_id.clone()));
+            // False sorts first, and the sort keeps the order of the rest.
+            blocks.sort_by_key(|block| Some(block) != window.focused_block_id.as_ref());
+        }
+        let transfer = (session_id != target).then(|| {
+            json!({
+                "session_id": session_id,
+                "window_id": window_id,
+                "to_session_id": target,
+                "focus": false,
+            })
+        });
+        let weak = Rc::downgrade(self);
+        gtk::glib::spawn_future_local(async move {
+            // Each step needs the one before it, so the first that fails is
+            // the last. The panes that did not move stay in their tab.
+            let moves = async {
+                if let Some(transfer) = transfer {
+                    client.request("session.transfer_window", transfer).await?;
+                }
+                for block_id in blocks {
+                    let payload = json!({
+                        "session_id": target,
+                        "block_id": block_id,
+                        "anchor_block_id": anchor,
+                        "direction": "horizontal",
+                        "side": "after",
+                    });
+                    client.request("session.move_block", payload).await?;
+                    anchor = block_id;
+                }
+                Ok(())
+            };
+            let result: Result<(), CallError> = moves.await;
+            if let (Err(error), Some(app)) = (result, weak.upgrade()) {
+                app.toast(&format!("Couldn’t move the tab: {error}"));
+            }
+        });
+    }
+
+    /// Moves a tab to another session of its host. If the tab is on screen,
+    /// the window goes with it.
+    pub(crate) fn move_tab_to(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, window_id: &str, target: &str) {
+        let Some(client) = host.client() else {
+            return;
+        };
+        let on_screen = self
+            .active_window()
+            .is_ok_and(|(_, _, window)| window.window_id == window_id);
+        let call = client.request(
+            "session.transfer_window",
+            json!({
+                "session_id": session_id,
+                "window_id": window_id,
+                "to_session_id": target,
+                "focus": on_screen,
+            }),
+        );
+        let (weak, host, target) = (Rc::downgrade(self), host.clone(), target.to_owned());
+        gtk::glib::spawn_future_local(async move {
+            let result = call.await;
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(_) if on_screen => app.select(&host, &target),
+                Ok(_) => {}
+                Err(error) => app.toast(&format!("Couldn’t move the tab: {error}")),
+            }
+        });
     }
 
     /// Moves a tab, or the active one, to a session of its own, and shows
