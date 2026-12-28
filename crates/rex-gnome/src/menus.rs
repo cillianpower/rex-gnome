@@ -119,6 +119,12 @@ pub(crate) fn on_right_click(widget: &impl IsA<gtk::Widget>, open: impl Fn(&gtk:
     widget.add_controller(click);
 }
 
+/// The link that Rex for Mac copies for a session. A session's ID already
+/// starts with `session:`, and the link keeps that.
+fn session_link(session_id: &str) -> String {
+    format!("rex://session/{session_id}")
+}
+
 impl App {
     /// Opens a menu at a point of a widget.
     pub(crate) fn show_menu(self: &Rc<Self>, parent: &impl IsA<gtk::Widget>, x: f64, y: f64, menu: Menu) {
@@ -360,6 +366,13 @@ impl App {
             .row("New Tab in Session", on_session("client.tab.new"))
             .section()
             .row("Rename Session…", on_session("session.rename"))
+            .row("Copy Session Link", {
+                let link = session_link(session_id);
+                move |app| {
+                    app.window.clipboard().set_text(&link);
+                    app.toast("Copied the session’s link");
+                }
+            })
             .action(
                 if collapsed {
                     "Expand Session"

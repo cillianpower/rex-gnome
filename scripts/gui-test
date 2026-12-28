@@ -1878,8 +1878,8 @@ def test_menus_and_sidebar(h):
         time.sleep(0.2)
         bounds = row("menus")["bounds"]
         labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
-        expect(labels == ["New Tab in Session", "Rename Session…", "Collapse Session", "Collapse Other Sessions",
-                          "Move Session Up", "Move Session Down", "Close Session"],
+        expect(labels == ["New Tab in Session", "Rename Session…", "Copy Session Link", "Collapse Session",
+                          "Collapse Other Sessions", "Move Session Up", "Move Session Down", "Close Session"],
                f"the session's menu is not as expected: {labels}")
         # It is the last session, so it can only go up.
         expect(h.state()["menu_disabled"] == ["Move Session Down"], f"dimmed: {h.state()['menu_disabled']}")
@@ -1894,6 +1894,17 @@ def test_menus_and_sidebar(h):
         h.until("the menu to move the session down", lambda: order() == ["menus-second", "menus"])
         h.until("the sidebar to show the session's place again",
                 lambda: [text for text in rows() if text.startswith("menus")] == ["menus-second", "menus"])
+
+        # Copy Session Link, checked by pasting the link.
+        time.sleep(0.2)
+        bounds = row("menus")["bounds"]
+        labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
+        choose(labels, "Copy Session Link")
+        h.until("the menu to say that it copied the link",
+                lambda: h.state()["last_toast"] == "Copied the session’s link")
+        h.do("pane.paste")
+        h.until("the session's link in the clipboard",
+                lambda: any(f"rex://session/{session_id}" in pane["text"].replace("\n", "") for pane in h.state()["panes"]))
 
         # A tab's menu in the sidebar says up and down, not left and right.
         time.sleep(0.2)

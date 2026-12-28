@@ -280,6 +280,9 @@ These are documented, but cost time when missed.
 - `focus_history.reverse` goes back through focus changes, and its `cursor`
   continues from the last call. Nothing goes forward, so the app remembers
   where Navigate Back left from.
+- Rex for Mac links to a session as `rex://session/` and the session's whole
+  ID, such as `rex://session/session:01234567-89ab-cdef-0123-456789abcdef`.
+  The link does not say which host has the session.
 - Nothing reports a device asking to pair. The pairing dialog calls
   `server.status` once a second while it is open.
 - The `com.superlogical.terminal.upload_begin` stream's direction isn't
