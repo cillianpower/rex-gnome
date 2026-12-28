@@ -41,6 +41,18 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-29">
+      <description>
+        <p>Links to sessions, hosts that you can edit, and tabs that close from the pointer.</p>
+        <ul>
+          <li>The app opens rex:// links to a session, a tab, a pane, and a section of Settings.</li>
+          <li>Edit Host changes the address, the name, and the icon of a host.</li>
+          <li>SSH hosts connect with the helper of Rex, with a fish login shell, and to a Mac.</li>
+          <li>A middle click and the close button close a tab, in the toolbar and in the sidebar.</li>
+          <li>Closing asks first while a program is at work, and the sidebar collapses hosts and sessions.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-28">
       <description>
         <p>Menus that stay open, and the colors of your system.</p>
