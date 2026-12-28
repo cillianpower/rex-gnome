@@ -196,8 +196,9 @@ pub struct App {
     pane_counts: RefCell<HashMap<String, usize>>,
     /// The client label that the hosts were last told.
     applied_label: RefCell<String>,
-    /// The toast on screen, for dismissing it.
-    pub(crate) current_toast: RefCell<Option<adw::Toast>>,
+    /// The toasts that are not gone yet, oldest first. The overlay shows
+    /// one at a time, so the first is the one on screen.
+    pub(crate) live_toasts: Rc<RefCell<Vec<adw::Toast>>>,
 }
 
 impl App {
@@ -429,7 +430,7 @@ impl App {
             session_link: RefCell::default(),
             pane_counts: RefCell::default(),
             applied_label: RefCell::new(applied_label),
-            current_toast: RefCell::default(),
+            live_toasts: Rc::default(),
         });
 
         // The list of hosts to show is made each time the button opens it.
@@ -2767,7 +2768,13 @@ impl App {
     pub(crate) fn toast(&self, text: &str) {
         self.last_toast.replace(text.to_owned());
         let toast = adw::Toast::new(text);
-        self.current_toast.replace(Some(toast.clone()));
+        self.live_toasts.borrow_mut().push(toast.clone());
+        let live = Rc::downgrade(&self.live_toasts);
+        toast.connect_dismissed(move |gone| {
+            if let Some(live) = live.upgrade() {
+                live.borrow_mut().retain(|toast| toast != gone);
+            }
+        });
         self.toasts.add_toast(toast);
     }
 
@@ -3075,6 +3082,12 @@ impl App {
             "scale": self.window.scale_factor(),
         });
         // The macro can't take one more line above.
+        state["toasts"] = self
+            .live_toasts
+            .borrow()
+            .iter()
+            .map(|toast| toast.title().map(String::from).unwrap_or_default())
+            .collect();
         state["collapsed_hosts"] = json!(self.collapsed_hosts.borrow().iter().cloned().collect::<Vec<_>>());
         state["menu_checked"] = json!(
             self.open_menu

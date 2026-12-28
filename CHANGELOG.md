@@ -32,6 +32,10 @@
 - The close button of a tab of the toolbar closes the tab. Before, it only showed the tab.
 - A tab's row in the sidebar has a close button when the pointer is on it. A middle click on the row closes the tab too. Both work for a session that is not on screen, and leave the session on screen as it is.
 
+### Notices
+
+- Dismiss Notice takes away the notice on screen. Before, with a second notice waiting, it took away the waiting one, and the notice on screen stayed.
+
 ## 0.2.0 - 2026-12-28
 
 ### Colors

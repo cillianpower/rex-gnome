@@ -131,7 +131,10 @@ impl App {
                 done
             }
             "client.notice.dismiss" => {
-                if let Some(toast) = self.current_toast.take() {
+                // Not while the list is borrowed: dismissing takes the
+                // toast off the list.
+                let shown = self.live_toasts.borrow().first().cloned();
+                if let Some(toast) = shown {
                     toast.dismiss();
                 }
                 done

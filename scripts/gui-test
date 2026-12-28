@@ -295,6 +295,10 @@ class Harness:
         """Runs one of the app's actions, with arguments."""
         self.action("do", name if args is None else f"{name} {json.dumps(args)}")
 
+    def clear_notices(self):
+        """Dismisses each notice, the one on screen and the ones that wait behind it."""
+        self.until("the notices to go", lambda: not self.state()["toasts"] or self.do("client.notice.dismiss"))
+
     def state(self):
         path = os.path.join(self.dir, "state.json")
         if os.path.exists(path):
@@ -2323,6 +2327,27 @@ def test_rex_links(h):
         h.rex("session", "kill", other, check=False)
 
 
+def test_dismiss_notice(h):
+    """Dismiss Notice takes away the notice on screen, and the next one shows."""
+    h.fresh_session("dismiss-notice")
+    h.clear_notices()
+    # Arguments that are not JSON give a notice at once, with the action's name.
+    h.action("do", "first.notice {")
+    h.action("do", "second.notice {")
+    h.until("two notices", lambda: len(h.state()["toasts"]) == 2)
+    first, second = h.state()["toasts"]
+    expect(first.startswith("first.notice") and second.startswith("second.notice"),
+           f"the notices are not in the order they came: {[first, second]}")
+    time.sleep(0.5)
+    h.shot("notice-first")
+    h.do("client.notice.dismiss")
+    h.until("the notice on screen to go", lambda: h.state()["toasts"] == [second])
+    time.sleep(0.5)
+    h.shot("notice-second")
+    h.do("client.notice.dismiss")
+    h.until("the last notice to go", lambda: not h.state()["toasts"])
+
+
 def blocks_of(window):
     """The IDs of the blocks in a window of `session inspect`."""
     found = []
@@ -2401,8 +2426,9 @@ def test_toolbar_menu(h):
                f"the mark did not move: {checked()}")
         choose("Customize View › Toolbar Layout › Below")
         h.until("the toolbar below the panes", lambda: h.state()["toolbar"]["below"])
-        # A message at the bottom of the window can cover it.
-        h.do("client.notice.dismiss")
+        # A notice at the bottom of the window can cover it, and an earlier
+        # test can leave more than one.
+        h.clear_notices()
         time.sleep(0.3)
         on_toolbar()
         choose("Customize View › Toolbar Layout › Above")
@@ -3421,6 +3447,7 @@ TESTS = [
     ("sidebar-folds", test_sidebar_folds),
     ("confirm-before-closing", test_confirm_before_closing),
     ("rex-links", test_rex_links),
+    ("dismiss-notice", test_dismiss_notice),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),
     ("edit-host", test_edit_host),
