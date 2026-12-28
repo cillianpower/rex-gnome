@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use rex_protocol::types::WindowView;
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -13,22 +14,48 @@ use crate::host::Host;
 /// What a row of a menu does.
 type Run = Rc<dyn Fn(&Rc<App>)>;
 
+#[derive(Clone)]
+struct Row {
+    label: String,
+    run: Run,
+    /// A row that can't do anything now shows dimmed, so that the menu keeps
+    /// its shape.
+    enabled: bool,
+}
+
 /// The menu that is open.
 pub(crate) struct OpenMenu {
-    rows: Vec<(String, Run)>,
+    rows: Vec<Row>,
     popover: gtk::PopoverMenu,
 }
 
 impl OpenMenu {
+    /// The rows on screen, for tests. There are none if the menu's window
+    /// went away.
     pub fn labels(&self) -> Vec<String> {
-        self.rows.iter().map(|(label, _)| label.clone()).collect()
+        self.labels_where(|_| true)
+    }
+
+    pub fn disabled(&self) -> Vec<String> {
+        self.labels_where(|row| !row.enabled)
+    }
+
+    fn labels_where(&self, matches: impl Fn(&Row) -> bool) -> Vec<String> {
+        if !self.popover.is_mapped() {
+            return Vec::new();
+        }
+        self.rows
+            .iter()
+            .filter(|row| matches(row))
+            .map(|row| row.label.clone())
+            .collect()
     }
 }
 
 /// A menu: sections of rows, each a label and what it does.
 #[derive(Default)]
 pub(crate) struct Menu {
-    sections: Vec<Vec<(String, Run)>>,
+    sections: Vec<Vec<Row>>,
 }
 
 impl Menu {
@@ -43,12 +70,21 @@ impl Menu {
     }
 
     /// Adds a row that runs a closure.
-    pub fn row(mut self, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
+    pub fn row(self, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
+        self.row_enabled(true, label, run)
+    }
+
+    /// Adds a row that is dimmed unless a condition holds.
+    pub fn row_enabled(mut self, enabled: bool, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
         if self.sections.is_empty() {
             self.sections.push(Vec::new());
         }
         if let Some(section) = self.sections.last_mut() {
-            section.push((label.to_owned(), Rc::new(run)));
+            section.push(Row {
+                label: label.to_owned(),
+                run: Rc::new(run),
+                enabled,
+            });
         }
         self
     }
@@ -63,18 +99,22 @@ impl Menu {
         if condition { self.row(label, run) } else { self }
     }
 
-    fn rows(&self) -> Vec<(String, Run)> {
+    fn rows(&self) -> Vec<Row> {
         self.sections.iter().flatten().cloned().collect()
     }
 }
 
-/// Calls `open` with the point of each right click on a widget.
-pub(crate) fn on_right_click(widget: &impl IsA<gtk::Widget>, open: impl Fn(f64, f64) + 'static) {
+/// Calls `open` with a widget and the point of each right click on it.
+pub(crate) fn on_right_click(widget: &impl IsA<gtk::Widget>, open: impl Fn(&gtk::Widget, f64, f64) + 'static) {
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
     click.connect_pressed(move |gesture, _, x, y| {
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        open(x, y);
+        // The widget comes from the gesture, because a closure that held it
+        // would keep it from ever going away.
+        if let Some(widget) = gesture.widget() {
+            open(&widget, x, y);
+        }
     });
     widget.add_controller(click);
 }
@@ -91,18 +131,19 @@ impl App {
         let mut index = 0;
         for section in menu.sections.iter().filter(|section| !section.is_empty()) {
             let part = gio::Menu::new();
-            for (label, run) in section {
+            for row in section {
                 let name = format!("row{index}");
                 index += 1;
                 let action = gio::SimpleAction::new(&name, None);
-                let (weak, run) = (Rc::downgrade(self), run.clone());
+                action.set_enabled(row.enabled);
+                let (weak, run) = (Rc::downgrade(self), row.run.clone());
                 action.connect_activate(move |_, _| {
                     if let Some(app) = weak.upgrade() {
                         run(&app);
                     }
                 });
                 actions.add_action(&action);
-                part.append(Some(label), Some(&format!("menu.{name}")));
+                part.append(Some(&row.label), Some(&format!("menu.{name}")));
             }
             model.append_section(None, &part);
         }
@@ -120,17 +161,32 @@ impl App {
         let weak = Rc::downgrade(self);
         popover.connect_closed(move |popover| {
             if let Some(app) = weak.upgrade() {
-                app.open_menu.replace(None);
+                // Another menu can be open by now.
+                let is_this = |menu: &mut OpenMenu| menu.popover == *popover;
+                app.open_menu.borrow_mut().take_if(is_this);
                 // The row's action runs after the menu closes, so let go of
                 // the menu a moment later.
                 let popover = popover.clone();
-                glib::idle_add_local_once(move || popover.unparent());
+                glib::idle_add_local_once(move || {
+                    if popover.parent().is_some() {
+                        popover.unparent();
+                    }
+                });
                 if !app.palette.is_open() && app.window.visible_dialog().is_none() {
                     app.focus_terminal();
                 }
             }
         });
         popover.popup();
+    }
+
+    /// Closes the menu that is open on a widget, before the widget goes away.
+    pub(crate) fn close_menu_of(&self, widget: &impl IsA<gtk::Widget>) {
+        let popover = self.open_menu.borrow().as_ref().map(|menu| menu.popover.clone());
+        if let Some(popover) = popover.filter(|popover| popover.is_ancestor(widget)) {
+            popover.popdown();
+            popover.unparent();
+        }
     }
 
     /// Runs a row of the open menu by its label, as a click on it would.
@@ -143,16 +199,36 @@ impl App {
         let run = menu
             .rows
             .iter()
-            .find(|(row, _)| row == label)
-            .map(|(_, run)| run.clone());
+            .find(|row| row.label == label && row.enabled)
+            .map(|row| row.run.clone());
         menu.popover.popdown();
         if let Some(run) = run {
             run(self);
         }
     }
 
-    /// The menu of a tab in the toolbar or the sidebar.
-    pub(crate) fn tab_menu(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, window_id: &str) -> Menu {
+    /// The menu of a tab in the toolbar or the sidebar. The sidebar lists
+    /// tabs from top to bottom, so the rows that move a tab say so there.
+    pub(crate) fn tab_menu(
+        self: &Rc<Self>,
+        host: &Rc<Host>,
+        session_id: &str,
+        window_id: &str,
+        in_sidebar: bool,
+    ) -> Menu {
+        let (backward, forward) = if in_sidebar {
+            ("Move Tab Up", "Move Tab Down")
+        } else {
+            ("Move Tab Left", "Move Tab Right")
+        };
+        let (is_first, is_last) = host.session(session_id).map_or((false, false), |session| {
+            let is_this = |window: Option<&WindowView>| window.is_some_and(|window| window.window_id == window_id);
+            (
+                is_this(session.view.windows.first()),
+                is_this(session.view.windows.last()),
+            )
+        });
+        let unread = self.unread.borrow().contains(window_id);
         let muted = self.muted.borrow().contains(window_id);
         let id = json!({"window_id": window_id});
         // The rows act on the tab that was clicked, so it comes forward.
@@ -178,8 +254,8 @@ impl App {
         };
         Menu::new()
             .row("Rename Tab…", then("client.tab.rename", Value::Null))
-            .row("Move Tab Left", then("client.tab.move.backward", Value::Null))
-            .row("Move Tab Right", then("client.tab.move.forward", Value::Null))
+            .row_enabled(!is_first, backward, then("client.tab.move.backward", Value::Null))
+            .row_enabled(!is_last, forward, then("client.tab.move.forward", Value::Null))
             .row(
                 "Move Tab to New Window",
                 then("client.tab.move_to_new_window", id.clone()),
@@ -195,9 +271,9 @@ impl App {
                 id.clone(),
             )
             .action(
-                "Mark as Unread",
+                if unread { "Mark as Read" } else { "Mark as Unread" },
                 "client.tab.unread",
-                json!({"window_id": window_id, "unread": true}),
+                json!({"window_id": window_id, "unread": !unread}),
             )
             .section()
             .row("Close Tab", then("client.tab.close", id))
@@ -269,8 +345,20 @@ impl App {
                 app.run(action, &Value::Null);
             }
         };
+        let order: Vec<String> = host.sessions().iter().map(|session| session.id.clone()).collect();
+        let place = order.iter().position(|id| id == session_id);
+        let move_before = |before: Option<String>| {
+            let (host, session_id) = (host.clone(), session_id.to_owned());
+            move |app: &Rc<App>| app.move_session(&host, &session_id, before.clone())
+        };
+        let previous = place
+            .and_then(|place| place.checked_sub(1))
+            .map(|place| order[place].clone());
+        let is_last = place.is_none_or(|place| place + 1 == order.len());
+        let after_next = place.and_then(|place| order.get(place + 2).cloned());
         Menu::new()
-            .row("New Tab", on_session("client.tab.new"))
+            .row("New Tab in Session", on_session("client.tab.new"))
+            .section()
             .row("Rename Session…", on_session("session.rename"))
             .action(
                 if collapsed {
@@ -285,7 +373,14 @@ impl App {
                 },
                 json!({"session_id": session_id}),
             )
-            .action("Collapse Other Sessions", "session.collapse_others", Value::Null)
+            .action(
+                "Collapse Other Sessions",
+                "session.collapse_others",
+                json!({"session_id": session_id}),
+            )
+            .section()
+            .row_enabled(previous.is_some(), "Move Session Up", move_before(previous))
+            .row_enabled(!is_last, "Move Session Down", move_before(after_next))
             .section()
             .row("Close Session", on_session("session.close"))
     }

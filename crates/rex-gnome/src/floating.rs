@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::perform::{ActionError, ActionResult};
+use crate::rows;
 
 /// Where a new floating pane goes, in fractions of the tab's size.
 pub const DEFAULT_BOUNDS: Rect = [0.15, 0.12, 0.7, 0.76];
@@ -194,30 +195,51 @@ impl App {
 
     /// Shows a chip for each minimized floating layer of the tab.
     pub(crate) fn refresh_chips(self: &Rc<Self>, chips: &[(String, String)]) {
-        while let Some(child) = self.chips.first_child() {
-            self.chips.remove(&child);
-        }
-        for (layer_id, title) in chips {
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            content.append(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
-            let label = gtk::Label::new(Some(title));
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_max_width_chars(20);
-            content.append(&label);
-            let chip = gtk::Button::new();
-            chip.add_css_class("floating-chip");
-            chip.set_child(Some(&content));
+        // A chip stays while its layer does, or a click on it could be lost.
+        // A chip's name is its layer.
+        let kept: Vec<gtk::Widget> = std::iter::successors(self.chips.first_child(), WidgetExt::next_sibling).collect();
+        let kept = rows::sync(
+            kept,
+            chips,
+            |chip, (layer_id, _)| chip.widget_name() == *layer_id,
+            |(layer_id, _)| self.make_chip(layer_id).upcast(),
+            |chip, index| {
+                let before = index.checked_sub(1).and_then(|index| {
+                    std::iter::successors(self.chips.first_child(), WidgetExt::next_sibling).nth(index)
+                });
+                self.chips.insert_child_after(chip, before.as_ref());
+            },
+            |chip| self.chips.remove(chip),
+        );
+        for (chip, (_, title)) in kept.iter().zip(chips) {
             chip.set_tooltip_text(Some(&format!("Restore {title}")));
-            chip.set_focus_on_click(false);
-            let weak = Rc::downgrade(self);
-            let layer_id = layer_id.clone();
-            chip.connect_clicked(move |_| {
-                if let Some(app) = weak.upgrade() {
-                    app.restore_layer(&layer_id);
-                }
-            });
-            self.chips.append(&chip);
+            let label = chip.first_child().and_then(|content| content.last_child());
+            if let Some(label) = label.and_downcast::<gtk::Label>() {
+                label.set_text(title);
+            }
         }
         self.chips.set_visible(!chips.is_empty());
+    }
+
+    fn make_chip(self: &Rc<Self>, layer_id: &str) -> gtk::Button {
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.append(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+        let label = gtk::Label::new(None);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(20);
+        content.append(&label);
+        let chip = gtk::Button::new();
+        chip.add_css_class("floating-chip");
+        chip.set_widget_name(layer_id);
+        chip.set_child(Some(&content));
+        chip.set_focus_on_click(false);
+        let weak = Rc::downgrade(self);
+        let layer_id = layer_id.to_owned();
+        chip.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.restore_layer(&layer_id);
+            }
+        });
+        chip
     }
 }

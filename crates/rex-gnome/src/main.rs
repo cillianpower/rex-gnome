@@ -22,6 +22,7 @@ mod pane;
 mod perform;
 mod pickers;
 mod preferences;
+mod rows;
 mod runtime;
 mod server_settings;
 mod settings;

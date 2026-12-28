@@ -7,6 +7,10 @@
 - The sidebar has space above each host. The names and icons of hosts, sessions, and tabs line up.
 - The sidebar in Settings has the colors of its dialog, not the colors of the theme.
 - A host in the host list with a socket address no longer counts as this computer. The other hosts disappeared from the sidebar when it connected.
+- Clicks and menus work while a program changes its title or a host tries to connect. Before, each change made the tabs and the sidebar rows again, which lost clicks and closed menus.
+- The menu of a session has Move Session Up and Move Session Down. Collapse Other Sessions keeps the session that you clicked open.
+- The menu of a tab has Mark as Read when the tab is unread. In the sidebar, its rows say Move Tab Up and Move Tab Down.
+- Rows of a menu that can't do anything now are dimmed.
 
 ## 0.1.1 - 2026-12-13
 

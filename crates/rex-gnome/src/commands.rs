@@ -172,7 +172,9 @@ impl App {
                 })
             }
             "session.collapse_others" => {
-                let selected = self.selected().map(|(_, id)| id);
+                let selected = text("session_id")
+                    .map(ToString::to_string)
+                    .or_else(|| self.selected().map(|(_, id)| id));
                 let others: Vec<String> = self
                     .hosts
                     .borrow()

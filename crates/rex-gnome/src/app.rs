@@ -21,6 +21,7 @@ use crate::keys::{self, Spelling};
 use crate::layout::{FloatFrame, PaneLayout, SplitHandle};
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneAction};
+use crate::rows::{self, SidebarItem, SidebarLook, SidebarRow, TabButton, TabInfo, TabKey};
 use crate::settings::{ColorScheme, Settings};
 use crate::style;
 use crate::terminal::{Handlers, Input, Options, PaddingColor, SelectionColor, Spacing};
@@ -113,8 +114,10 @@ pub struct App {
     tab_drag: Cell<Option<usize>>,
     /// The tab a press on the tray began on, until it becomes a drag.
     tab_drag_start: Cell<Option<usize>>,
-    /// What each row of the sidebar stands for, in order.
-    sidebar_items: RefCell<Vec<SidebarItem>>,
+    /// The tabs of the toolbar, in order.
+    tab_buttons: RefCell<Vec<TabButton>>,
+    /// The rows of the sidebar, in order.
+    sidebar_kept: RefCell<Vec<SidebarRow>>,
     /// The sidebar tab row being dragged, by its index.
     sidebar_drag: Cell<Option<usize>>,
     /// The sidebar tab row a press began on, until it becomes a drag.
@@ -377,7 +380,8 @@ impl App {
             tab_ids: RefCell::default(),
             tab_drag: Cell::new(None),
             tab_drag_start: Cell::new(None),
-            sidebar_items: RefCell::default(),
+            tab_buttons: RefCell::default(),
+            sidebar_kept: RefCell::default(),
             sidebar_drag: Cell::new(None),
             sidebar_drag_start: Cell::new(None),
             chips,
@@ -542,8 +546,10 @@ impl App {
                 let Some(index) = app.tab_drag.take() else {
                     return;
                 };
-                if let Some(tab) = app.tab_widget(index) {
-                    tab.remove_css_class("dragging");
+                // The tabs can have changed since the drag began, so the
+                // index can be another tab's by now.
+                for tab in app.tab_buttons.borrow().iter() {
+                    tab.button.remove_css_class("dragging");
                 }
                 let Some((start, _)) = gesture.start_point() else {
                     return;
@@ -579,7 +585,7 @@ impl App {
                     .and_then(|row| usize::try_from(row.index()).ok());
                 let movable = index.is_some_and(|index| {
                     matches!(
-                        app.sidebar_items.borrow().get(index),
+                        app.sidebar_items().get(index),
                         Some(SidebarItem::Tab { .. } | SidebarItem::Session { .. })
                     )
                 });
@@ -619,11 +625,11 @@ impl App {
                 let Some(index) = app.sidebar_drag.take() else {
                     return;
                 };
-                if let Some(row) = app.sidebar.row_at_index(index as i32) {
-                    row.remove_css_class("dragging");
+                for row in app.sidebar_kept.borrow().iter() {
+                    row.row.remove_css_class("dragging");
                 }
                 if let Some((_, start_y)) = gesture.start_point() {
-                    let session = matches!(app.sidebar_items.borrow().get(index), Some(SidebarItem::Session { .. }));
+                    let session = matches!(app.sidebar_items().get(index), Some(SidebarItem::Session { .. }));
                     if session {
                         app.drop_sidebar_session(index, start_y + dy);
                     } else {
@@ -1430,72 +1436,53 @@ impl App {
         rows
     }
 
-    fn append_sidebar_row(&self, items: &mut Vec<SidebarItem>, row: &gtk::ListBoxRow, text: &str, item: SidebarItem) {
-        row.set_widget_name(text);
-        self.sidebar.append(row);
-        items.push(item);
+    /// What each row of the sidebar stands for, in order.
+    fn sidebar_items(&self) -> Vec<SidebarItem> {
+        self.sidebar_kept.borrow().iter().map(|row| row.item.clone()).collect()
     }
 
-    /// Fills the sidebar with the programs that report a status.
-    fn refresh_sidebar_activity(self: &Rc<Self>, items: &mut Vec<SidebarItem>) {
-        let heading = sidebar_note("Activity");
-        heading.add_css_class("sidebar-host");
-        self.append_sidebar_row(items, &heading, "Activity", SidebarItem::Other);
+    /// The rows for the programs that report a status.
+    fn sidebar_activity_rows(self: &Rc<Self>) -> Vec<(SidebarItem, SidebarLook)> {
+        let line = |text: &str| SidebarLook {
+            text: text.to_owned(),
+            ..SidebarLook::default()
+        };
+        let mut rows = vec![(SidebarItem::Heading("Activity".to_owned()), line("Activity"))];
         let entries = self.activity_entries();
         if entries.is_empty() {
-            let row = sidebar_note("No processes are reporting activity");
-            self.append_sidebar_row(items, &row, "No processes are reporting activity", SidebarItem::Other);
-            return;
+            let text = "No processes are reporting activity";
+            rows.push((SidebarItem::Note(text.to_owned()), line(text)));
         }
         let mut group = String::new();
         for entry in entries {
             if entry.group != group {
                 group.clone_from(&entry.group);
-                let row = sidebar_session_row(&group, false);
-                self.append_sidebar_row(items, &row, &group, SidebarItem::Other);
+                rows.push((SidebarItem::Note(group.clone()), line(&group)));
             }
-            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            content.add_css_class("sidebar-tab");
-            content.add_css_class("sidebar-activity");
-            let title = gtk::Label::new(Some(&entry.title));
-            title.set_xalign(0.0);
-            title.set_ellipsize(pango::EllipsizeMode::End);
-            let place = match entry.note.is_empty() {
-                true => entry.place.clone(),
-                false => format!("{} · {}", entry.note, entry.place),
-            };
-            let place = gtk::Label::new(Some(&place));
-            place.set_xalign(0.0);
-            place.set_ellipsize(pango::EllipsizeMode::End);
-            place.add_css_class("dim-label");
-            place.add_css_class("caption");
-            content.append(&title);
-            content.append(&place);
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&content));
-            self.on_row_click(&row, {
-                let (host, session_id, block_id) = (entry.host, entry.session_id, entry.block_id);
-                move |app| app.go_to_activity(&host, &session_id, &block_id)
-            });
-            self.append_sidebar_row(items, &row, &entry.title, SidebarItem::Other);
+            rows.push((
+                SidebarItem::Activity {
+                    host: entry.host,
+                    session_id: entry.session_id,
+                    block_id: entry.block_id,
+                },
+                SidebarLook {
+                    detail: match entry.note.is_empty() {
+                        true => entry.place,
+                        false => format!("{} · {}", entry.note, entry.place),
+                    },
+                    ..line(&entry.title)
+                },
+            ));
         }
+        rows
     }
 
-    fn refresh_sidebar(self: &Rc<Self>) {
-        if !self.split.shows_sidebar() {
-            return;
-        }
-        while let Some(row) = self.sidebar.row_at_index(0) {
-            self.sidebar.remove(&row);
-        }
-        let mut items = Vec::new();
-        if self.sidebar_activity.get() {
-            self.refresh_sidebar_activity(&mut items);
-            self.sidebar_items.replace(items);
-            return;
-        }
+    /// The rows for the hosts, their sessions, and the tabs of those.
+    fn sidebar_host_rows(self: &Rc<Self>) -> Vec<(SidebarItem, SidebarLook)> {
+        let mut rows = Vec::new();
         let selection = self.selection.borrow().clone();
         let host_filter = self.host_filter.borrow().clone();
+        let filter = self.sidebar_filter.text().to_lowercase();
         let hosts = self.hosts.borrow().clone();
         let shown: Vec<&Rc<Host>> = hosts
             .iter()
@@ -1508,36 +1495,31 @@ impl App {
             } else {
                 "All hosts are offline"
             };
-            self.append_sidebar_row(&mut items, &sidebar_note(text), text, SidebarItem::Other);
+            rows.push((
+                SidebarItem::Note(text.to_owned()),
+                SidebarLook {
+                    text: text.to_owned(),
+                    ..SidebarLook::default()
+                },
+            ));
         }
         for host in shown {
-            let state = match host.state() {
-                ConnectionState::Connected => String::new(),
-                ConnectionState::Connecting => "Connecting…".to_owned(),
-                ConnectionState::Disconnected(_) if host.is_paused() => "Disconnected".to_owned(),
-                ConnectionState::Disconnected(_) => "Offline".to_owned(),
-            };
             let connected = host.state() == ConnectionState::Connected;
-            let (host_row, new_session) = sidebar_host_row(&host.label, &state, connected);
-            new_session.connect_clicked({
-                let (weak, host) = (Rc::downgrade(self), host.clone());
-                move |_| {
-                    if let Some(app) = weak.upgrade() {
-                        app.new_session(&host, None);
-                    }
-                }
-            });
-            crate::menus::on_right_click(&host_row, {
-                let (weak, host, row) = (Rc::downgrade(self), host.clone(), host_row.clone());
-                move |x, y| {
-                    if let Some(app) = weak.upgrade() {
-                        app.show_menu(&row, x, y, app.host_menu(&host));
-                    }
-                }
-            });
-            self.append_sidebar_row(&mut items, &host_row, &host.label, SidebarItem::Other);
-
-            let filter = self.sidebar_filter.text().to_lowercase();
+            rows.push((
+                SidebarItem::Host(host.clone()),
+                SidebarLook {
+                    text: host.label.clone(),
+                    detail: match host.state() {
+                        ConnectionState::Connected => String::new(),
+                        ConnectionState::Connecting => "Connecting…".to_owned(),
+                        ConnectionState::Disconnected(_) if host.is_paused() => "Disconnected".to_owned(),
+                        ConnectionState::Disconnected(_) => "Offline".to_owned(),
+                    },
+                    icon: "computer-symbolic",
+                    button: connected,
+                    ..SidebarLook::default()
+                },
+            ));
             let sessions = host.sessions();
             for session in sessions.iter() {
                 let is_selected = selection
@@ -1556,106 +1538,145 @@ impl App {
                     continue;
                 }
                 let collapsed = filter.is_empty() && self.collapsed.borrow().contains(&session.id);
-                let (header, new_tab) = sidebar_session_buttons(&session.label, collapsed);
-                new_tab.connect_clicked({
-                    let (weak, host, session_id) = (Rc::downgrade(self), host.clone(), session.id.clone());
-                    move |_| {
-                        if let Some(app) = weak.upgrade() {
-                            app.select(&host, &session_id);
-                            app.run("client.tab.new", &Value::Null);
-                        }
-                    }
-                });
-                self.on_row_click(&header, {
-                    let host = host.clone();
-                    let session_id = session.id.clone();
-                    move |app| app.select(&host, &session_id)
-                });
-                crate::menus::on_right_click(&header, {
-                    let (weak, host, session_id, row) =
-                        (Rc::downgrade(self), host.clone(), session.id.clone(), header.clone());
-                    move |x, y| {
-                        if let Some(app) = weak.upgrade() {
-                            app.show_menu(&row, x, y, app.session_menu(&host, &session_id));
-                        }
-                    }
-                });
-                self.append_sidebar_row(
-                    &mut items,
-                    &header,
-                    &session.label,
+                rows.push((
                     SidebarItem::Session {
                         host: host.clone(),
                         session_id: session.id.clone(),
                     },
-                );
-
+                    SidebarLook {
+                        text: session.label.clone(),
+                        collapsed,
+                        button: true,
+                        ..SidebarLook::default()
+                    },
+                ));
                 if collapsed {
                     continue;
                 }
                 for window in matching_tabs {
-                    let is_active =
-                        is_selected && session.view.active_window_id.as_deref() == Some(window.window_id.as_str());
-                    let status = self.tab_status(session, window);
-                    let icon = window
-                        .focused_block_id
-                        .as_ref()
-                        .and_then(|block_id| session.blocks.get(block_id))
-                        .map_or("utilities-terminal-symbolic", |meta| program_icon(&meta.process));
-                    let title = self.window_title(session, window);
-                    let row = sidebar_tab_row(&title, icon, is_active, status.as_ref());
-                    self.on_row_click(&row, {
-                        let host = host.clone();
-                        let session_id = session.id.clone();
-                        let window_id = window.window_id.clone();
-                        move |app| {
-                            app.select(&host, &session_id);
-                            app.focus_tab(&window_id);
-                        }
-                    });
-                    crate::menus::on_right_click(&row, {
-                        let (weak, host, session_id, window_id, row) = (
-                            Rc::downgrade(self),
-                            host.clone(),
-                            session.id.clone(),
-                            window.window_id.clone(),
-                            row.clone(),
-                        );
-                        move |x, y| {
-                            if let Some(app) = weak.upgrade() {
-                                app.show_menu(&row, x, y, app.tab_menu(&host, &session_id, &window_id));
-                            }
-                        }
-                    });
-                    self.append_sidebar_row(
-                        &mut items,
-                        &row,
-                        &title,
+                    rows.push((
                         SidebarItem::Tab {
                             host: host.clone(),
                             session_id: session.id.clone(),
                             window_id: window.window_id.clone(),
                         },
-                    );
+                        SidebarLook {
+                            text: self.window_title(session, window),
+                            icon: window
+                                .focused_block_id
+                                .as_ref()
+                                .and_then(|block_id| session.blocks.get(block_id))
+                                .map_or("utilities-terminal-symbolic", |meta| program_icon(&meta.process)),
+                            active: is_selected
+                                && session.view.active_window_id.as_deref() == Some(window.window_id.as_str()),
+                            status: self.tab_status(session, window),
+                            ..SidebarLook::default()
+                        },
+                    ));
                 }
             }
             // A host with no sessions has a row that makes the first.
             if connected && sessions.is_empty() {
-                let row = sidebar_action_row("list-add-symbolic", "New Session");
-                self.on_row_click(&row, {
-                    let host = host.clone();
-                    move |app| app.new_session(&host, None)
-                });
-                self.append_sidebar_row(&mut items, &row, "New Session", SidebarItem::Other);
+                rows.push((
+                    SidebarItem::NewSession(host.clone()),
+                    SidebarLook {
+                        text: "New Session".to_owned(),
+                        icon: "list-add-symbolic",
+                        ..SidebarLook::default()
+                    },
+                ));
             }
         }
-        self.sidebar_items.replace(items);
+        rows
+    }
+
+    fn refresh_sidebar(self: &Rc<Self>) {
+        if !self.split.shows_sidebar() {
+            return;
+        }
+        let wanted = if self.sidebar_activity.get() {
+            self.sidebar_activity_rows()
+        } else {
+            self.sidebar_host_rows()
+        };
+        let kept = self.sidebar_kept.take();
+        let mut kept = rows::sync(
+            kept,
+            &wanted,
+            |row, (item, _)| row.item.is_same(item),
+            |(item, _)| self.sidebar_row(item),
+            |row, index| self.sidebar.insert(&row.row, index as i32),
+            |row| {
+                self.close_menu_of(&row.row);
+                self.sidebar.remove(&row.row);
+            },
+        );
+        for (row, (_, look)) in kept.iter_mut().zip(&wanted) {
+            row.show(look);
+        }
+        self.sidebar_kept.replace(kept);
+    }
+
+    /// Makes a row of the sidebar, and says what clicks on it do.
+    fn sidebar_row(self: &Rc<Self>, item: &SidebarItem) -> SidebarRow {
+        let row = SidebarRow::new(item.clone());
+        let weak = Rc::downgrade(self);
+        row.button.connect_clicked({
+            let (weak, item) = (weak.clone(), item.clone());
+            move |_| match (weak.upgrade(), &item) {
+                (Some(app), SidebarItem::Host(host)) => app.new_session(host, None),
+                (Some(app), SidebarItem::Session { host, session_id }) => {
+                    app.select(host, session_id);
+                    app.run("client.tab.new", &Value::Null);
+                }
+                _ => {}
+            }
+        });
+        let item = item.clone();
+        self.on_row_click(&row.row, {
+            let item = item.clone();
+            move |app| match &item {
+                SidebarItem::Session { host, session_id } => app.select(host, session_id),
+                SidebarItem::Tab {
+                    host,
+                    session_id,
+                    window_id,
+                } => {
+                    app.select(host, session_id);
+                    app.focus_tab(window_id);
+                }
+                SidebarItem::NewSession(host) => app.new_session(host, None),
+                SidebarItem::Activity {
+                    host,
+                    session_id,
+                    block_id,
+                } => app.go_to_activity(host, session_id, block_id),
+                SidebarItem::Heading(_) | SidebarItem::Note(_) | SidebarItem::Host(_) => {}
+            }
+        });
+        crate::menus::on_right_click(&row.row, move |row, x, y| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let menu = match &item {
+                SidebarItem::Host(host) => app.host_menu(host),
+                SidebarItem::Session { host, session_id } => app.session_menu(host, session_id),
+                SidebarItem::Tab {
+                    host,
+                    session_id,
+                    window_id,
+                } => app.tab_menu(host, session_id, window_id, true),
+                _ => return,
+            };
+            app.show_menu(row, x, y, menu);
+        });
+        row
     }
 
     /// Drops the sidebar session at `from` where the pointer let go, among
     /// the sessions of its host.
     fn drop_sidebar_session(self: &Rc<Self>, from: usize, y: f64) {
-        let items = self.sidebar_items.borrow().clone();
+        let items = self.sidebar_items();
         let Some(SidebarItem::Session { host, session_id }) = items.get(from) else {
             return;
         };
@@ -1697,6 +1718,11 @@ impl App {
         } else {
             Some(over)
         };
+        self.move_session(host, session_id, before);
+    }
+
+    /// Moves a session before another in its host's order, or to the end.
+    pub(crate) fn move_session(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, before: Option<String>) {
         let Some(client) = host.client() else {
             return;
         };
@@ -1710,7 +1736,7 @@ impl App {
     /// Drops the sidebar tab at `from` where the pointer let go: among its
     /// session's tabs, or on another session of the same host.
     fn drop_sidebar_tab(self: &Rc<Self>, from: usize, y: f64) {
-        let items = self.sidebar_items.borrow().clone();
+        let items = self.sidebar_items();
         let Some(SidebarItem::Tab {
             host,
             session_id,
@@ -1798,10 +1824,8 @@ impl App {
     }
 
     fn refresh_toolbar(self: &Rc<Self>) {
-        while let Some(child) = self.tabs.first_child() {
-            self.tabs.remove(&child);
-        }
         let Some((host, session_id)) = self.selected() else {
+            self.show_tabs(&[]);
             self.session_label.set_text("No Session");
             self.host_label.set_text("");
             self.title.set_text("");
@@ -1816,6 +1840,7 @@ impl App {
         };
         self.host_label.set_text(&host_text);
         let Some(session) = host.session(&session_id) else {
+            self.show_tabs(&[]);
             return;
         };
         self.session_label.set_text(&session.label);
@@ -1840,6 +1865,7 @@ impl App {
         let windows = &session.view.windows;
         self.tab_ids
             .replace(windows.iter().map(|window| window.window_id.clone()).collect());
+        let mut tabs = Vec::new();
         for window in windows {
             let is_active = session.view.active_window_id.as_deref() == Some(window.window_id.as_str());
             if is_active {
@@ -1848,7 +1874,8 @@ impl App {
             }
             let status = self.tab_status(&session, window);
             // An icon for each pane, the focused one's first.
-            let count = self.settings.borrow().tab_icon_count as usize;
+            let settings = self.settings.borrow();
+            let count = settings.tab_icon_count as usize;
             let focused = window.focused_block_id.as_deref();
             let mut icons: Vec<&'static str> = window
                 .blocks()
@@ -1861,97 +1888,55 @@ impl App {
                 .map_or("utilities-terminal-symbolic", |meta| program_icon(&meta.process));
             icons.insert(0, front);
             icons.truncate(count);
-            let tab = self.tab_button(&TabInfo {
-                title: self.window_title(&session, window),
-                active: is_active,
-                status,
-                muted: self.muted.borrow().contains(&window.window_id),
-                icons,
-                window_id: window.window_id.clone(),
-                preview_block: window.focused_block_id.clone(),
-            });
-            self.tabs.append(&tab);
+            tabs.push((
+                TabKey {
+                    host: host.clone(),
+                    session_id: session_id.clone(),
+                    window_id: window.window_id.clone(),
+                },
+                TabInfo {
+                    title: self.window_title(&session, window),
+                    active: is_active,
+                    status,
+                    muted: self.muted.borrow().contains(&window.window_id),
+                    icons,
+                    icon_color: settings.tab_icon_color.clone(),
+                    fill: settings.tabs_fill,
+                    preview_block: window.focused_block_id.clone(),
+                },
+            ));
         }
+        self.show_tabs(&tabs);
     }
 
-    fn tab_button(self: &Rc<Self>, info: &TabInfo) -> gtk::Widget {
-        let (title, active, window_id) = (info.title.as_str(), info.active, info.window_id.as_str());
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let color = self.settings.borrow().tab_icon_color.clone();
-        let icons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        icons.add_css_class("tab-icons");
-        for (index, name) in info.icons.iter().enumerate() {
-            let icon = gtk::Image::from_icon_name(name);
-            icon.add_css_class("tab-icon");
-            let colored = match color.as_str() {
-                "always" => true,
-                "active_tabs" => active,
-                "active_panes" => active && index == 0,
-                _ => false,
-            };
-            if colored {
-                icon.add_css_class("colored");
-                icon.add_css_class(program_color(name));
-            }
-            icons.append(&icon);
+    fn show_tabs(self: &Rc<Self>, wanted: &[(TabKey, TabInfo)]) {
+        let kept = rows::sync(
+            self.tab_buttons.take(),
+            wanted,
+            |tab, (key, _)| tab.key.is_same(key),
+            |(key, _)| self.tab_button(key),
+            |tab, index| {
+                let before = index.checked_sub(1).and_then(|index| self.tab_widget(index));
+                self.tabs.insert_child_after(&tab.button, before.as_ref());
+            },
+            |tab| {
+                self.close_menu_of(&tab.button);
+                self.tabs.remove(&tab.button);
+            },
+        );
+        for (tab, (_, info)) in kept.iter().zip(wanted) {
+            tab.show(info);
         }
-        icons.set_visible(!info.icons.is_empty());
-        content.append(&icons);
-        let label = gtk::Label::new(Some(title));
-        label.set_ellipsize(pango::EllipsizeMode::End);
-        label.set_width_chars(5);
-        label.set_max_width_chars(26);
-        label.set_xalign(0.0);
-        content.append(&label);
-        if info.muted {
-            let muted = gtk::Image::from_icon_name("notifications-disabled-symbolic");
-            muted.add_css_class("tab-muted");
-            muted.set_tooltip_text(Some("Muted"));
-            content.append(&muted);
-        }
-        if let Some(status) = &info.status {
-            content.append(&status_indicator(status, active));
-        }
+        self.tab_buttons.replace(kept);
+    }
 
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("flat");
-        close.add_css_class("tab-close");
-        close.set_tooltip_text(Some("Close Tab"));
-        close.set_focus_on_click(false);
-        close.set_can_focus(false);
-        close.set_valign(gtk::Align::Center);
-        content.append(&close);
-
-        let button = gtk::Button::new();
-        button.add_css_class("flat");
-        button.add_css_class("tab");
-        if self.settings.borrow().tabs_fill {
-            // The tabs share the toolbar's width, so the titles take what
-            // room there is.
-            button.set_hexpand(true);
-            label.set_hexpand(true);
-            label.set_max_width_chars(-1);
-        }
-        if active {
-            button.add_css_class("active");
-            // libadwaita's name for a header bar button with a background.
-            // GTK styles that clear the others keep this one.
-            button.add_css_class("raised");
-        }
-        button.set_child(Some(&content));
-        button.set_focus_on_click(false);
-        button.set_can_focus(false);
-        let message = info
-            .status
-            .as_ref()
-            .map(|status| status.message.clone())
-            .unwrap_or_default();
-        self.add_tab_preview(&button, title, &message, info.preview_block.clone());
-
+    /// Makes a tab of the toolbar, and says what clicks on it do.
+    fn tab_button(self: &Rc<Self>, key: &TabKey) -> TabButton {
+        let tab = TabButton::new(key.clone());
+        self.add_tab_preview(&tab);
         let weak = Rc::downgrade(self);
-        button.connect_clicked({
-            let weak = weak.clone();
-            let window_id = window_id.to_owned();
+        tab.button.connect_clicked({
+            let (weak, window_id) = (weak.clone(), key.window_id.clone());
             move |_| {
                 if let Some(app) = weak.upgrade() {
                     app.focus_tab(&window_id);
@@ -1959,51 +1944,50 @@ impl App {
                 }
             }
         });
-        close.connect_clicked({
-            let weak = weak.clone();
-            let window_id = window_id.to_owned();
+        tab.close.connect_clicked({
+            let (weak, window_id) = (weak.clone(), key.window_id.clone());
             move |_| {
                 if let Some(app) = weak.upgrade() {
                     app.close_tab(Some(&window_id));
                 }
             }
         });
-        if let Some((host, session_id)) = self.selected() {
-            crate::menus::on_right_click(&button, {
-                let (weak, window_id, button) = (weak.clone(), window_id.to_owned(), button.clone());
-                move |x, y| {
-                    if let Some(app) = weak.upgrade() {
-                        app.show_menu(&button, x, y, app.tab_menu(&host, &session_id, &window_id));
-                    }
+        crate::menus::on_right_click(&tab.button, {
+            let (weak, key) = (weak.clone(), key.clone());
+            move |button, x, y| {
+                if let Some(app) = weak.upgrade() {
+                    let menu = app.tab_menu(&key.host, &key.session_id, &key.window_id, false);
+                    app.show_menu(button, x, y, menu);
                 }
-            });
-        }
+            }
+        });
         let middle = gtk::GestureClick::new();
         middle.set_button(gdk::BUTTON_MIDDLE);
         middle.connect_released({
-            let window_id = window_id.to_owned();
+            let window_id = key.window_id.clone();
             move |_, _, _, _| {
                 if let Some(app) = weak.upgrade() {
                     app.close_tab(Some(&window_id));
                 }
             }
         });
-        button.add_controller(middle);
-        button.upcast()
+        tab.button.add_controller(middle);
+        tab
     }
 
     /// Shows the tab's title and the end of its focused pane's text when
     /// the pointer rests on it.
-    fn add_tab_preview(self: &Rc<Self>, button: &gtk::Button, title: &str, message: &str, block_id: Option<String>) {
-        button.set_has_tooltip(true);
+    fn add_tab_preview(self: &Rc<Self>, tab: &TabButton) {
+        tab.button.set_has_tooltip(true);
         let weak = Rc::downgrade(self);
-        let title = title.to_owned();
-        let message = message.to_owned();
-        button.connect_query_tooltip(move |_, _, _, _, tooltip| {
-            let Some(app) = weak.upgrade() else {
+        let info = tab.info.clone();
+        tab.button.connect_query_tooltip(move |_, _, _, _, tooltip| {
+            let (Some(app), Some(info)) = (weak.upgrade(), info.borrow().clone()) else {
                 return false;
             };
-            let preview = block_id
+            let message = info.status.map(|status| status.message).unwrap_or_default();
+            let preview = info
+                .preview_block
                 .as_ref()
                 .and_then(|block_id| app.panes.borrow().get(block_id).map(|pane| pane.terminal.text()))
                 .map(|text| {
@@ -2016,7 +2000,7 @@ impl App {
                 })
                 .filter(|text| !text.is_empty());
             let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            let heading = gtk::Label::new(Some(&title));
+            let heading = gtk::Label::new(Some(&info.title));
             heading.add_css_class("heading");
             heading.set_xalign(0.0);
             content.append(&heading);
@@ -2301,9 +2285,9 @@ impl App {
                 }
             }),
             context_menu: Box::new({
-                let (weak, block_id, terminal) = (weak.clone(), block_id.to_owned(), pane.terminal.clone());
+                let (weak, block_id, terminal) = (weak.clone(), block_id.to_owned(), pane.terminal.downgrade());
                 move |x, y, link| {
-                    if let Some(app) = weak.upgrade() {
+                    if let (Some(app), Some(terminal)) = (weak.upgrade(), terminal.upgrade()) {
                         app.show_menu(&terminal, x, y, app.terminal_menu(&block_id, link));
                     }
                 }
@@ -2319,10 +2303,10 @@ impl App {
             }),
         });
         crate::menus::on_right_click(pane.header(), {
-            let (weak, block_id, header) = (weak.clone(), block_id.to_owned(), pane.header().clone());
-            move |x, y| {
+            let (weak, block_id) = (weak.clone(), block_id.to_owned());
+            move |header, x, y| {
                 if let Some(app) = weak.upgrade() {
-                    app.show_menu(&header, x, y, app.pane_menu(&block_id));
+                    app.show_menu(header, x, y, app.pane_menu(&block_id));
                 }
             }
         });
@@ -2810,7 +2794,7 @@ impl App {
             return Vec::new();
         }
         let (offset_x, offset_y) = self.window.surface_transform();
-        let items = self.sidebar_items.borrow();
+        let items = self.sidebar_items();
         let mut bounds = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let SidebarItem::Tab { window_id, .. } = item else {
@@ -2941,7 +2925,7 @@ impl App {
             .filter(|def| !def.name.is_empty())
             .map(|def| (def.name.to_owned(), Value::String(def.describe(&settings))))
             .collect();
-        json!({
+        let mut state = json!({
             "settings": setting_values,
             "hosts": hosts,
             "selection": selection.as_ref().map(|selection| json!({
@@ -2994,7 +2978,16 @@ impl App {
             "last_toast": *self.last_toast.borrow(),
             "remote_control": settings.remote_control,
             "scale": self.window.scale_factor(),
-        })
+        });
+        // The macro can't take one more line above.
+        state["menu_disabled"] = json!(
+            self.open_menu
+                .borrow()
+                .as_ref()
+                .map(crate::menus::OpenMenu::disabled)
+                .unwrap_or_default()
+        );
+        state
     }
 }
 
@@ -3080,21 +3073,6 @@ fn send_input(host: &Rc<Host>, session_id: &str, block_id: &str, input: Input) {
 /// How far a tab must be dragged before it moves, in pixels.
 const TAB_DRAG_THRESHOLD: f64 = 8.0;
 
-/// What a row of the sidebar stands for.
-#[derive(Clone)]
-enum SidebarItem {
-    Other,
-    Session {
-        host: Rc<Host>,
-        session_id: String,
-    },
-    Tab {
-        host: Rc<Host>,
-        session_id: String,
-        window_id: String,
-    },
-}
-
 /// Which hosts the sidebar leaves out.
 #[derive(Clone, Debug, Default)]
 struct HostFilter {
@@ -3102,19 +3080,6 @@ struct HostFilter {
     online_only: bool,
     /// The hosts that don't show, by their labels.
     hidden: std::collections::HashSet<String>,
-}
-
-/// What a tab in the toolbar shows.
-struct TabInfo {
-    title: String,
-    active: bool,
-    status: Option<TabStatus>,
-    muted: bool,
-    /// An icon for each pane the tab shows one for.
-    icons: Vec<&'static str>,
-    window_id: String,
-    /// The block whose text the tab's preview shows.
-    preview_block: Option<String>,
 }
 
 /// How much of a pane a tab's preview shows.
@@ -3166,7 +3131,7 @@ pub(crate) fn program_icon(process: &str) -> &'static str {
 }
 
 /// A class for the color of a program's icon.
-fn program_color(icon: &str) -> &'static str {
+pub(crate) fn program_color(icon: &str) -> &'static str {
     match icon {
         "rex-agent-symbolic" => "tint-magenta",
         "rex-git-symbolic" | "rex-build-symbolic" => "tint-yellow",
@@ -3196,7 +3161,7 @@ pub(crate) struct TabStatus {
 /// The mark a tab shows for its status: a spinner or a pie for work, a
 /// symbol for a program that waits, failed, or finished, and a dot for a
 /// tab to look at later.
-fn status_indicator(status: &TabStatus, active: bool) -> gtk::Widget {
+pub(crate) fn status_indicator(status: &TabStatus, active: bool) -> gtk::Widget {
     let widget: gtk::Widget = match (status.state, status.progress) {
         ("working", Some(progress)) => progress_pie(progress).upcast(),
         // A program at work shows a spinner, as on the Mac.
@@ -3259,114 +3224,6 @@ fn progress_pie(progress: u8) -> gtk::DrawingArea {
         let _ = context.fill();
     });
     pie
-}
-
-/// A small button at the end of a sidebar row.
-fn sidebar_row_button(icon: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
-    button.add_css_class("flat");
-    button.add_css_class("sidebar-row-button");
-    button.set_tooltip_text(Some(tooltip));
-    button.set_valign(gtk::Align::Center);
-    button.set_focus_on_click(false);
-    button.set_can_focus(false);
-    button
-}
-
-/// A host's row, and its button that makes a session there.
-fn sidebar_host_row(label: &str, state: &str, connected: bool) -> (gtk::ListBoxRow, gtk::Button) {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    content.add_css_class("sidebar-host");
-    content.append(&gtk::Image::from_icon_name("computer-symbolic"));
-    let name = gtk::Label::new(Some(label));
-    name.set_xalign(0.0);
-    name.set_hexpand(true);
-    name.set_ellipsize(pango::EllipsizeMode::End);
-    content.append(&name);
-    if !state.is_empty() {
-        let state = gtk::Label::new(Some(state));
-        state.add_css_class("dim-label");
-        content.append(&state);
-    }
-    let new_session = sidebar_row_button("list-add-symbolic", "New Session");
-    new_session.set_visible(connected);
-    content.append(&new_session);
-    let row = gtk::ListBoxRow::new();
-    row.add_css_class("sidebar-host-row");
-    row.set_child(Some(&content));
-    (row, new_session)
-}
-
-/// A line of text in the sidebar that does nothing.
-fn sidebar_note(text: &str) -> gtk::ListBoxRow {
-    let label = gtk::Label::new(Some(text));
-    label.set_xalign(0.0);
-    label.set_wrap(true);
-    label.add_css_class("sidebar-session");
-    let row = gtk::ListBoxRow::new();
-    row.set_child(Some(&label));
-    row.set_activatable(false);
-    row
-}
-
-fn sidebar_session_row(label: &str, collapsed: bool) -> gtk::ListBoxRow {
-    sidebar_session_buttons(label, collapsed).0
-}
-
-/// A session's heading, and its button that opens a tab in it.
-fn sidebar_session_buttons(label: &str, collapsed: bool) -> (gtk::ListBoxRow, gtk::Button) {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    content.add_css_class("sidebar-session");
-    let name = gtk::Label::new(Some(label));
-    name.set_xalign(0.0);
-    name.set_hexpand(true);
-    name.set_ellipsize(pango::EllipsizeMode::End);
-    content.append(&name);
-    if collapsed {
-        let more = gtk::Image::from_icon_name("view-more-horizontal-symbolic");
-        more.set_tooltip_text(Some("Collapsed"));
-        content.append(&more);
-    }
-    let new_tab = sidebar_row_button("list-add-symbolic", "New Tab");
-    content.append(&new_tab);
-    let row = gtk::ListBoxRow::new();
-    row.set_child(Some(&content));
-    (row, new_tab)
-}
-
-fn sidebar_tab_row(title: &str, icon: &str, active: bool, status: Option<&TabStatus>) -> gtk::ListBoxRow {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    content.add_css_class("sidebar-tab");
-    if active {
-        content.add_css_class("active");
-    }
-    let icon = gtk::Image::from_icon_name(icon);
-    icon.add_css_class("tab-icon");
-    content.append(&icon);
-    let name = gtk::Label::new(Some(title));
-    name.set_xalign(0.0);
-    name.set_hexpand(true);
-    name.set_ellipsize(pango::EllipsizeMode::End);
-    content.append(&name);
-    if let Some(status) = status {
-        content.append(&status_indicator(status, active));
-    }
-    let row = gtk::ListBoxRow::new();
-    row.set_child(Some(&content));
-    row
-}
-
-fn sidebar_action_row(icon: &str, label: &str) -> gtk::ListBoxRow {
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    content.add_css_class("sidebar-tab");
-    content.add_css_class("sidebar-action");
-    content.append(&gtk::Image::from_icon_name(icon));
-    let name = gtk::Label::new(Some(label));
-    name.set_xalign(0.0);
-    content.append(&name);
-    let row = gtk::ListBoxRow::new();
-    row.set_child(Some(&content));
-    row
 }
 
 /// The desktop's monospace font, from GNOME's interface settings.

@@ -1878,9 +1878,37 @@ def test_menus_and_sidebar(h):
         time.sleep(0.2)
         bounds = row("menus")["bounds"]
         labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
-        expect(labels[:2] == ["New Tab", "Rename Session…"], f"the session's menu is not as expected: {labels}")
+        expect(labels == ["New Tab in Session", "Rename Session…", "Collapse Session", "Collapse Other Sessions",
+                          "Move Session Up", "Move Session Down", "Close Session"],
+               f"the session's menu is not as expected: {labels}")
+        # It is the last session, so it can only go up.
+        expect(h.state()["menu_disabled"] == ["Move Session Down"], f"dimmed: {h.state()['menu_disabled']}")
+        choose(labels, "Move Session Up")
+        h.until("the menu to move the session up", lambda: order() == ["menus", "menus-second"])
+        h.until("the sidebar to show the session's new place",
+                lambda: [text for text in rows() if text.startswith("menus")] == ["menus", "menus-second"])
+        time.sleep(0.2)
+        bounds = row("menus")["bounds"]
+        labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
+        choose(labels, "Move Session Down")
+        h.until("the menu to move the session down", lambda: order() == ["menus-second", "menus"])
+        h.until("the sidebar to show the session's place again",
+                lambda: [text for text in rows() if text.startswith("menus")] == ["menus-second", "menus"])
+
+        # A tab's menu in the sidebar says up and down, not left and right.
+        time.sleep(0.2)
+        bounds = h.state()["sidebar_tab_bounds"][-1]["bounds"]
+        labels = right_click(bounds[0] + 60, bounds[1] + bounds[3] / 2)
+        expect("Move Tab Up" in labels and "Move Tab Left" not in labels, f"the tab's menu is not as expected: {labels}")
+        expect({"Move Tab Up", "Move Tab Down"} <= set(h.state()["menu_disabled"]),
+               "the only tab of a session can move")
+        h.key("Escape")
+        h.until("Escape to close the tab's menu", lambda: menu() == [])
+
+        bounds = row("menus")["bounds"]
+        labels = right_click(bounds[0] + 40, bounds[1] + bounds[3] / 2)
         tabs = h.tabs(session_id)[0]
-        choose(labels, "New Tab")
+        choose(labels, "New Tab in Session")
         h.until("the menu to open a tab in the session", lambda: h.tabs(session_id)[0] == tabs + 1)
         h.do("client.sidebar.filter.focus")
         h.key("Escape")
@@ -1899,6 +1927,89 @@ def test_menus_and_sidebar(h):
         for sess in h.rexj("ls")["sessions"]:
             if sess["label"] == "menus-second":
                 h.rex("session", "kill", sess["session_id"], check=False)
+
+
+def test_busy_rows(h):
+    """Clicks and menus work on rows and tabs while a program changes its title and a host tries to connect."""
+    first, _ = h.fresh_session("busy-first")
+    second, block_id = h.fresh_session("busy-second")
+    h.do("client.tab.new")
+    h.until("a second tab", lambda: h.tabs(second) == (2, 1))
+    h.do("client.tab.previous")
+    h.until("the first tab", lambda: h.tabs(second) == (2, 0))
+    h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+    h.enter(r"while :; do printf '\033]0;busy %s\007' $((i++)); sleep 0.05; done")
+    host_id = h.api("hosts.put", {"host": {"label": "busy-off", "endpoints": ["http://127.0.0.1:1"]}})["host"]["id"]
+
+    def press(x, y):
+        """A click as slow as a person's."""
+        h.xdo("mousemove", str(int(x)), str(int(y)))
+        time.sleep(0.05)
+        h.xdo("mousedown", "1")
+        time.sleep(0.09)
+        h.xdo("mouseup", "1")
+
+    def stays_open(x, y, what):
+        h.click(x, y, button=3)
+        h.until(f"{what}'s menu", lambda: h.state()["menu"], timeout=2)
+        for _ in range(10):
+            time.sleep(0.1)
+            expect(h.state()["menu"], f"{what}'s menu went away")
+        h.key("Escape")
+        h.until(f"{what}'s menu to close", lambda: not h.state()["menu"])
+
+    try:
+        for turn in range(6):
+            x, y, _, height = h.state()["tab_bounds"][(turn + 1) % 2]
+            press(x + 30, y + height / 2)
+            h.until(f"click {turn + 1} on a tab", lambda: h.tabs(second)[1] == (turn + 1) % 2, timeout=1)
+        x, y, _, height = h.state()["tab_bounds"][0]
+        stays_open(x + 30, y + height / 2, "the busy tab")
+
+        h.do("client.sidebar.toggle")
+        h.do("client.sidebar.filter.focus")
+        h.type("busy-")
+        h.until("the sidebar", lambda: "busy-off" in [row["text"] for row in h.state()["sidebar_rows"]])
+        time.sleep(0.3)
+
+        def row(text):
+            x, y, _, height = next(row for row in h.state()["sidebar_rows"] if row["text"].startswith(text))["bounds"]
+            return x + 60, y + height / 2
+
+        for turn in range(6):
+            label, wanted = (("busy-first", first), ("busy-second", second))[turn % 2]
+            press(*row(label))
+            h.until(f"click {turn + 1} on a session",
+                    lambda: h.state()["selection"]["session_id"] == wanted, timeout=1)
+        for text in ("busy-second", "busy-off"):
+            stays_open(*row(text), text)
+
+        # The menu of the tab that isn't on screen, which can be unread.
+        shown = h.tabs(second)[1]
+        ids = [window["window_id"] for window in h.inspect(second)["windows"]]
+        other = ids[1 - shown]
+
+        def tab_menu(window_id):
+            x, y, _, height = next(tab for tab in h.state()["sidebar_tab_bounds"]
+                                   if tab["window_id"] == window_id)["bounds"]
+            h.click(x + 60, y + height / 2, button=3)
+            return h.until("the tab's menu", lambda: h.state()["menu"], timeout=2)
+
+        tab_menu(other)
+        h.action("menu-activate", "Mark as Unread")
+        h.until("the tab to be unread", lambda: h.state()["unread"] == [other])
+        expect("Mark as Read" in tab_menu(other), "an unread tab can't be marked as read")
+        h.action("menu-activate", "Mark as Read")
+        h.until("the tab to be read", lambda: h.state()["unread"] == [])
+    finally:
+        h.api("hosts.remove", {"id": host_id})
+        if h.state()["menu"]:
+            h.key("Escape")
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.filter.focus")
+            h.key("Escape")
+            h.do("client.sidebar.toggle")
+        h.rex("session", "kill", second, check=False)
 
 
 def test_askpass(h):
@@ -2499,6 +2610,7 @@ TESTS = [
     ("sidebar-and-hosts", test_sidebar_and_hosts),
     ("terminal-settings", test_terminal_settings),
     ("menus-and-sidebar", test_menus_and_sidebar),
+    ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
