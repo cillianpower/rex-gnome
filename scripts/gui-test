@@ -2048,6 +2048,101 @@ def test_tab_menu(h):
                 h.rex("session", "kill", sess["session_id"], check=False)
 
 
+def test_toolbar_menu(h):
+    """Opens the menu of the empty toolbar and the empty sidebar, and changes the view from it."""
+    session_id, _ = h.fresh_session("toolbar-menu")
+
+    def right_click(x, y):
+        h.click(x, y, button=3)
+        return h.until("a menu to open", lambda: h.state()["menu"])
+
+    def on_toolbar():
+        """Right clicks between the tabs and the buttons after them."""
+        state = h.state()
+        x, y, width, height = state["tab_bounds"][-1]
+        return right_click(x + width + 60, y + height / 2)
+
+    def choose(label):
+        expect(label in h.state()["menu"], f"the menu has no row {label}: {h.state()['menu']}")
+        h.action("menu-activate", label)
+        h.until("the menu to close", lambda: not h.state()["menu"])
+
+    def checked():
+        prefix = "Customize View › "
+        return [label.removeprefix(prefix) for label in h.state()["menu_checked"]]
+
+    view = [f"Customize View › {label}" for label in (
+        "Change Theme…",
+        "Color Scheme › Follow the Desktop", "Color Scheme › Light", "Color Scheme › Dark",
+        "Toolbar Layout › Above", "Toolbar Layout › Left", "Toolbar Layout › Right", "Toolbar Layout › Below",
+        "Toolbar Layout › Always Show", "Toolbar Layout › Show on Hover", "Toolbar Layout › Hidden",
+        "Pane Style › Comfortable", "Pane Style › Compact",
+        "Pane Style › Pane Headers › Always Show", "Pane Style › Pane Headers › Show on Hover",
+        "Pane Style › Pane Headers › Hidden",
+        "Tint with Theme")]
+    rows = ["New Tab", "Rename Session…", "Close Session", "New Session", "Add Remote Host…", *view]
+    try:
+        labels = on_toolbar()
+        expect(labels == rows, f"the toolbar's menu is not as expected: {labels}")
+        marks = checked()
+        expect("Toolbar Layout › Above" in marks and "Pane Style › Comfortable" in marks
+               and "Pane Style › Compact" not in marks, f"the marks are not as expected: {marks}")
+        choose("New Tab")
+        h.until("the menu to open a tab", lambda: h.tabs(session_id)[0] == 2)
+
+        on_toolbar()
+        choose("Customize View › Pane Style › Compact")
+        h.until("compact panes", lambda: h.state()["settings"]["interface.panes.density"] == "Compact")
+        on_toolbar()
+        expect("Pane Style › Compact" in checked() and "Pane Style › Comfortable" not in checked(),
+               f"the mark did not move: {checked()}")
+        choose("Customize View › Toolbar Layout › Below")
+        h.until("the toolbar below the panes", lambda: h.state()["toolbar"]["below"])
+        # A message at the bottom of the window can cover it.
+        h.do("client.notice.dismiss")
+        time.sleep(0.3)
+        on_toolbar()
+        choose("Customize View › Toolbar Layout › Above")
+        h.until("the toolbar above the panes", lambda: not h.state()["toolbar"]["below"])
+        time.sleep(0.3)
+
+        # A tab has its own menu, and a button leaves the click to the desktop's window menu.
+        x, y, width, height = h.state()["tab_bounds"][0]
+        labels = right_click(x + 40, y + height / 2)
+        expect(labels[0] == "Rename Tab…", f"a tab does not have its own menu: {labels}")
+        h.key("Escape")
+        h.until("the menu to close", lambda: not h.state()["menu"])
+        left = h.state()["toolbar"]["bounds"][0]
+        h.click(left + h.state()["surface_offset"][0] + 24, y + height / 2, button=3)
+        time.sleep(0.4)
+        expect(not h.state()["menu"], "a button of the toolbar opened the toolbar's menu")
+        h.key("Escape")
+        time.sleep(0.2)
+
+        # The sidebar, below its last row.
+        h.do("client.sidebar.toggle")
+        h.do("client.sidebar.filter.focus")
+        h.type("toolbar-menu")
+        h.until("only the one session", lambda: h.state()["sidebar_filter"] == "toolbar-menu"
+                and len(h.state()["sidebar_rows"]) == 4)
+        time.sleep(0.3)
+        x, y, width, height = h.state()["sidebar_rows"][-1]["bounds"]
+        labels = right_click(x + 60, y + height + 80)
+        expect(labels == rows, f"the sidebar's menu is not as expected: {labels}")
+        h.key("Escape")
+        h.until("the menu to close", lambda: not h.state()["menu"])
+        labels = right_click(x + 60, y + height / 2)
+        expect(labels[0] == "Rename Tab…", f"a row of the sidebar does not have its own menu: {labels}")
+        h.key("Escape")
+    finally:
+        h.do("client.setting.interface.panes.density", {"value": "comfortable"})
+        h.do("client.setting.interface.toolbar.layout", {"value": "above"})
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.filter.focus")
+            h.key("Escape")
+            h.do("client.sidebar.toggle")
+
+
 def test_busy_rows(h):
     """Clicks and menus work on rows and tabs while a program changes its title and a host tries to connect."""
     first, _ = h.fresh_session("busy-first")
@@ -2730,6 +2825,7 @@ TESTS = [
     ("terminal-settings", test_terminal_settings),
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
+    ("toolbar-menu", test_toolbar_menu),
     ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),

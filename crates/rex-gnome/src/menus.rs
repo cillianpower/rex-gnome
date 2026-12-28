@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::host::Host;
+use crate::settings::{self, Kind};
 
 /// What a row of a menu does.
 type Run = Rc<dyn Fn(&Rc<App>)>;
@@ -21,6 +22,9 @@ struct Row {
     /// A row that can't do anything now shows dimmed, so that the menu keeps
     /// its shape.
     enabled: bool,
+    /// Whether a row that turns something on has a mark. Other rows have
+    /// `None`.
+    checked: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -44,6 +48,11 @@ impl OpenMenu {
 
     pub fn disabled(&self) -> Vec<String> {
         self.labels_where(|row| !row.enabled)
+    }
+
+    /// The rows with a mark.
+    pub fn checked(&self) -> Vec<String> {
+        self.labels_where(|row| row.checked == Some(true))
     }
 
     fn labels_where(&self, matches: impl Fn(&Row) -> bool) -> Vec<String> {
@@ -86,7 +95,45 @@ impl Menu {
             label: label.to_owned(),
             run: Rc::new(run),
             enabled,
+            checked: None,
         }))
+    }
+
+    /// Adds a row with a mark when what it chooses is in effect.
+    pub fn check(self, checked: bool, label: &str, run: impl Fn(&Rc<App>) + 'static) -> Self {
+        self.entry(Entry::Row(Row {
+            label: label.to_owned(),
+            run: Rc::new(run),
+            enabled: true,
+            checked: Some(checked),
+        }))
+    }
+
+    /// Adds a row for each value of a setting that is one of a few, or one
+    /// row for a setting that is on or off. The names come from Settings.
+    pub fn setting(mut self, app: &App, name: &str) -> Self {
+        let Some(def) = settings::DEFS.iter().find(|def| def.name == name) else {
+            return self;
+        };
+        let current = app.settings.borrow();
+        let change = |value: Value| {
+            let action = format!("client.setting.{name}");
+            move |app: &Rc<App>| app.run(&action, &json!({"value": value}))
+        };
+        match &def.kind {
+            Kind::Choice { choices, get, .. } => {
+                let now = get(&current);
+                for (value, label) in *choices {
+                    self = self.check(now == *value, label, change(json!(value)));
+                }
+            }
+            Kind::Bool { get, .. } => {
+                let on = get(&current);
+                self = self.check(on, def.title, change(json!(!on)));
+            }
+            Kind::Number { .. } | Kind::Text { .. } | Kind::Status(_) => {}
+        }
+        self
     }
 
     /// Adds a row that opens another menu, unless that menu has no rows.
@@ -143,7 +190,10 @@ impl Menu {
                     }
                 };
                 let name = format!("row{}", actions.list_actions().len());
-                let action = gio::SimpleAction::new(&name, None);
+                let action = match row.checked {
+                    Some(checked) => gio::SimpleAction::new_stateful(&name, None, &checked.to_variant()),
+                    None => gio::SimpleAction::new(&name, None),
+                };
                 action.set_enabled(row.enabled);
                 let (weak, run) = (Rc::downgrade(app), row.run.clone());
                 action.connect_activate(move |_, _| {
@@ -473,6 +523,72 @@ impl App {
             .row_if(!host.is_local(), "Remove Host…", |app| {
                 app.run("client.host.remove", &Value::Null);
             })
+    }
+
+    /// The menu of the empty part of the toolbar and of the sidebar.
+    pub(crate) fn window_menu(self: &Rc<Self>) -> Menu {
+        let has_session = self.selected().is_some();
+        let run = |action: &'static str| move |app: &Rc<App>| app.run(action, &Value::Null);
+        let customize = Menu::new()
+            .row("Change Theme…", run("client.theme.change"))
+            .section()
+            .submenu("Color Scheme", Menu::new().setting(self, "interface.appearance.scheme"))
+            .submenu(
+                "Toolbar Layout",
+                Menu::new()
+                    .setting(self, "interface.toolbar.layout")
+                    .section()
+                    .setting(self, "interface.toolbar.auto_hide_toolbar"),
+            )
+            .submenu(
+                "Pane Style",
+                Menu::new()
+                    .setting(self, "interface.panes.density")
+                    .section()
+                    .submenu("Pane Headers", Menu::new().setting(self, "interface.panes.headers")),
+            );
+        // With the system's colors, the theme colors only text.
+        let customize = if self.settings.borrow().system_colors {
+            customize
+        } else {
+            customize.setting(self, "interface.appearance.tint")
+        };
+        Menu::new()
+            .row_enabled(has_session, "New Tab", run("client.tab.new"))
+            .section()
+            .row_if(has_session, "Rename Session…", run("session.rename"))
+            .row_if(has_session, "Close Session", run("session.close"))
+            .section()
+            .row("New Session", run("session.new"))
+            .row("Add Remote Host…", run("client.host.add"))
+            .section()
+            .submenu("Customize View", customize)
+    }
+
+    /// Opens a menu on a right click on the empty part of the toolbar. The
+    /// tabs and the buttons there keep their own clicks.
+    pub(crate) fn add_toolbar_menu(self: &Rc<Self>, toolbar: &impl IsA<gtk::Widget>) {
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_SECONDARY);
+        // Ahead of the header bar's window handle, which has the desktop's
+        // window menu on this click.
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |gesture, _, x, y| {
+            let (Some(app), Some(toolbar)) = (weak.upgrade(), gesture.widget()) else {
+                return;
+            };
+            let on_button = toolbar.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|widget| {
+                widget.is::<gtk::Button>() || widget.ancestor(gtk::Button::static_type()).is_some()
+            });
+            if on_button {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            app.show_menu(&toolbar, x, y, app.window_menu());
+        });
+        toolbar.add_controller(click);
     }
 
     /// Gives a block the session's focus.

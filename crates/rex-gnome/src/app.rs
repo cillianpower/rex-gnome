@@ -640,6 +640,17 @@ impl App {
         ));
         app.sidebar.add_controller(sidebar_drag);
 
+        app.add_toolbar_menu(&app.header);
+        // The rows of the sidebar have menus of their own.
+        crate::menus::on_right_click(&sidebar_scroller, {
+            let weak = Rc::downgrade(&app);
+            move |sidebar, x, y| {
+                if let Some(app) = weak.upgrade() {
+                    app.show_menu(sidebar, x, y, app.window_menu());
+                }
+            }
+        });
+
         app.layout.connect_resize(glib::clone!(
             #[weak]
             app,
@@ -1666,7 +1677,8 @@ impl App {
                     session_id,
                     window_id,
                 } => app.tab_menu(host, session_id, window_id, true),
-                _ => return,
+                SidebarItem::Heading(_) | SidebarItem::Note(_) => app.window_menu(),
+                SidebarItem::NewSession(_) | SidebarItem::Activity { .. } => return,
             };
             app.show_menu(row, x, y, menu);
         });
@@ -2980,6 +2992,13 @@ impl App {
             "scale": self.window.scale_factor(),
         });
         // The macro can't take one more line above.
+        state["menu_checked"] = json!(
+            self.open_menu
+                .borrow()
+                .as_ref()
+                .map(crate::menus::OpenMenu::checked)
+                .unwrap_or_default()
+        );
         state["menu_disabled"] = json!(
             self.open_menu
                 .borrow()
