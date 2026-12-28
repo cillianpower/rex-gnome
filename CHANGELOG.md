@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Tabs
+
+- A middle click closes a tab of the toolbar. Before, the header bar took the click on Wayland, and nothing happened.
+- The close button of a tab of the toolbar closes the tab. Before, it only showed the tab.
+- A tab's row in the sidebar has a close button when the pointer is on it. A middle click on the row closes the tab too. Both work for a session that is not on screen, and leave the session on screen as it is.
+
 ## 0.2.0 - 2026-12-28
 
 ### Colors

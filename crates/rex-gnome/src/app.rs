@@ -549,7 +549,7 @@ impl App {
                 // The tabs can have changed since the drag began, so the
                 // index can be another tab's by now.
                 for tab in app.tab_buttons.borrow().iter() {
-                    tab.button.remove_css_class("dragging");
+                    tab.item.remove_css_class("dragging");
                 }
                 let Some((start, _)) = gesture.start_point() else {
                     return;
@@ -1643,6 +1643,27 @@ impl App {
                 _ => {}
             }
         });
+        if let SidebarItem::Tab {
+            host,
+            session_id,
+            window_id,
+        } = item
+        {
+            let close = {
+                let (weak, host) = (weak.clone(), host.clone());
+                let (session_id, window_id) = (session_id.clone(), window_id.clone());
+                move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.close_tab_of(&host, &session_id, &window_id);
+                    }
+                }
+            };
+            row.close.connect_clicked({
+                let close = close.clone();
+                move |_| close()
+            });
+            rows::on_middle_click(&row.row, close);
+        }
         let item = item.clone();
         self.on_row_click(&row.row, {
             let item = item.clone();
@@ -1929,11 +1950,11 @@ impl App {
             |(key, _)| self.tab_button(key),
             |tab, index| {
                 let before = index.checked_sub(1).and_then(|index| self.tab_widget(index));
-                self.tabs.insert_child_after(&tab.button, before.as_ref());
+                self.tabs.insert_child_after(&tab.item, before.as_ref());
             },
             |tab| {
-                self.close_menu_of(&tab.button);
-                self.tabs.remove(&tab.button);
+                self.close_menu_of(&tab.item);
+                self.tabs.remove(&tab.item);
             },
         );
         for (tab, (_, info)) in kept.iter().zip(wanted) {
@@ -1964,36 +1985,33 @@ impl App {
                 }
             }
         });
-        crate::menus::on_right_click(&tab.button, {
+        crate::menus::on_right_click(&tab.item, {
             let (weak, key) = (weak.clone(), key.clone());
-            move |button, x, y| {
+            move |item, x, y| {
                 if let Some(app) = weak.upgrade() {
                     let menu = app.tab_menu(&key.host, &key.session_id, &key.window_id, false);
-                    app.show_menu(button, x, y, menu);
+                    app.show_menu(item, x, y, menu);
                 }
             }
         });
-        let middle = gtk::GestureClick::new();
-        middle.set_button(gdk::BUTTON_MIDDLE);
-        middle.connect_released({
+        rows::on_middle_click(&tab.item, {
             let window_id = key.window_id.clone();
-            move |_, _, _, _| {
+            move || {
                 if let Some(app) = weak.upgrade() {
                     app.close_tab(Some(&window_id));
                 }
             }
         });
-        tab.button.add_controller(middle);
         tab
     }
 
     /// Shows the tab's title and the end of its focused pane's text when
     /// the pointer rests on it.
     fn add_tab_preview(self: &Rc<Self>, tab: &TabButton) {
-        tab.button.set_has_tooltip(true);
+        tab.item.set_has_tooltip(true);
         let weak = Rc::downgrade(self);
         let info = tab.info.clone();
-        tab.button.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        tab.item.connect_query_tooltip(move |_, _, _, _, tooltip| {
             let (Some(app), Some(info)) = (weak.upgrade(), info.borrow().clone()) else {
                 return false;
             };

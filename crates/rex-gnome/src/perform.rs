@@ -884,20 +884,25 @@ impl App {
         let Some((host, session_id)) = self.selected() else {
             return;
         };
+        let window_id = window_id.map(str::to_owned).or_else(|| {
+            host.session(&session_id)
+                .and_then(|session| session.view.active_window_id.clone())
+        });
+        if let Some(window_id) = window_id {
+            self.close_tab_of(&host, &session_id, &window_id);
+        }
+    }
+
+    /// Closes a tab of any session, on screen or not.
+    pub(crate) fn close_tab_of(self: &Rc<Self>, host: &Rc<Host>, session_id: &str, window_id: &str) {
         let Some(client) = host.client() else {
             return;
         };
-        let (window_id, is_last) = {
-            let Some(session) = host.session(&session_id) else {
+        let is_last = {
+            let Some(session) = host.session(session_id) else {
                 return;
             };
-            let Some(window_id) = window_id
-                .map(str::to_owned)
-                .or_else(|| session.view.active_window_id.clone())
-            else {
-                return;
-            };
-            (window_id, session.view.windows.len() <= 1)
+            session.view.windows.len() <= 1
         };
         if is_last && self.settings.borrow().close_empty_sessions {
             self.send(

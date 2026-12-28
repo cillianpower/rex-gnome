@@ -37,6 +37,7 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | Float pane, minimize it | Ctrl+Alt+Enter, Ctrl+Alt+M |
 | New window | Ctrl+Alt+Shift+N |
 | Open a link | Ctrl+click |
+| Close a tab | Middle click |
 
 ## Change a Key
 

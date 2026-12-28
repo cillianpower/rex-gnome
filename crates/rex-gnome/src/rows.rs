@@ -10,8 +10,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::pango;
 use gtk::prelude::*;
+use gtk::{gdk, pango};
 
 use crate::app::{TabStatus, program_color, status_indicator};
 use crate::host::Host;
@@ -51,6 +51,23 @@ pub(crate) fn sync<Kept, Wanted>(
         remove(&old);
     }
     kept
+}
+
+/// Calls `act` for each middle click on a widget.
+pub(crate) fn on_middle_click(widget: &impl IsA<gtk::Widget>, act: impl Fn() + 'static) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_MIDDLE);
+    // The window handle of a header bar takes a middle press that nothing
+    // has claimed. The release then never comes here.
+    click.connect_pressed(|gesture, _, _, _| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+    });
+    click.connect_released(move |gesture, _, x, y| {
+        if gesture.widget().is_some_and(|widget| widget.contains(x, y)) {
+            act();
+        }
+    });
+    widget.add_controller(click);
 }
 
 /// What a row of the sidebar stands for.
@@ -140,6 +157,8 @@ pub(crate) struct SidebarRow {
     pub row: gtk::ListBoxRow,
     /// Makes a session on a host, or a tab in a session.
     pub button: gtk::Button,
+    /// Closes the tab of a tab's row.
+    pub close: gtk::Button,
     look: Option<SidebarLook>,
     content: gtk::Box,
     icon: gtk::Image,
@@ -166,6 +185,13 @@ impl SidebarRow {
         button.set_valign(gtk::Align::Center);
         button.set_focus_on_click(false);
         button.set_can_focus(false);
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.add_css_class("sidebar-row-button");
+        close.set_tooltip_text(Some("Close Tab"));
+        close.set_valign(gtk::Align::Center);
+        close.set_focus_on_click(false);
+        close.set_can_focus(false);
 
         let row = gtk::ListBoxRow::new();
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -205,6 +231,7 @@ impl SidebarRow {
                 content.append(&icon);
                 content.append(&name);
                 content.append(&status);
+                content.append(&close);
             }
             SidebarItem::NewSession(_) => {
                 content.add_css_class("sidebar-tab");
@@ -230,6 +257,7 @@ impl SidebarRow {
             item,
             row,
             button,
+            close,
             look: None,
             content,
             icon,
@@ -298,7 +326,12 @@ impl TabKey {
 /// A tab in the toolbar.
 pub(crate) struct TabButton {
     pub key: TabKey,
+    /// The whole tab. Its menu, its preview, and its drag are on this.
+    pub item: gtk::Overlay,
+    /// Shows the tab's title, and selects the tab.
     pub button: gtk::Button,
+    /// Lies over the end of `button`. A button inside `button` would never
+    /// get a click, because a button takes its clicks before its children.
     pub close: gtk::Button,
     /// What the tab shows. Its preview reads this when it opens.
     pub info: Rc<RefCell<Option<TabInfo>>>,
@@ -328,11 +361,11 @@ impl TabButton {
         close.set_focus_on_click(false);
         close.set_can_focus(false);
         close.set_valign(gtk::Align::Center);
+        close.set_halign(gtk::Align::End);
         content.append(&icons);
         content.append(&label);
         content.append(&muted);
         content.append(&status);
-        content.append(&close);
 
         let button = gtk::Button::new();
         button.add_css_class("flat");
@@ -340,8 +373,13 @@ impl TabButton {
         button.set_child(Some(&content));
         button.set_focus_on_click(false);
         button.set_can_focus(false);
+        let item = gtk::Overlay::new();
+        item.add_css_class("tab-item");
+        item.set_child(Some(&button));
+        item.add_overlay(&close);
         Self {
             key,
+            item,
             button,
             close,
             info: Rc::default(),
@@ -365,13 +403,14 @@ impl TabButton {
         self.label.set_text(&info.title);
         // Tabs that share the toolbar's width give the title what room
         // there is.
-        self.button.set_hexpand(info.fill);
+        self.item.set_hexpand(info.fill);
         self.label.set_hexpand(info.fill);
         self.label.set_max_width_chars(if info.fill { -1 } else { 26 });
         self.muted.set_visible(info.muted);
         if old.is_none_or(|old| (&old.status, old.active) != (&info.status, info.active)) {
             show_status(&self.status, info.status.as_ref(), info.active);
         }
+        set_class(&self.item, "active", info.active);
         set_class(&self.button, "active", info.active);
         // libadwaita's name for a header bar button with a background. GTK
         // styles that clear the others keep this one.

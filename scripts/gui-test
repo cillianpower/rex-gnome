@@ -2065,6 +2065,70 @@ def test_tab_menu(h):
                 h.rex("session", "kill", sess["session_id"], check=False)
 
 
+def test_closing_tabs(h):
+    """Closes tabs with a middle click and with their close button, in the toolbar and in the sidebar."""
+    session_id, _ = h.fresh_session("closing-one")
+
+    def window_ids_of(session):
+        return [window["window_id"] for window in h.inspect(session)["windows"]]
+
+    for count in range(2, 5):
+        h.do("client.tab.new")
+        h.until("a new tab", lambda: h.tabs(session_id)[0] == count)
+    h.until("the tabs in the toolbar", lambda: len(h.state()["tab_bounds"]) == 4)
+    time.sleep(0.3)
+
+    # The last tab is on screen. The clicks go to tabs that are not.
+    ids = window_ids_of(session_id)
+    x, y, _, height = h.state()["tab_bounds"][0]
+    h.click(x + 30, y + height / 2, button=2)
+    h.until("a middle click to close a tab of the toolbar", lambda: window_ids_of(session_id) == ids[1:])
+    h.until("the toolbar to lose the tab", lambda: len(h.state()["tab_bounds"]) == 3)
+    time.sleep(0.3)
+
+    ids = window_ids_of(session_id)
+    x, y, width, height = h.state()["tab_bounds"][0]
+    h.xdo("mousemove", str(int(x + 30)), str(int(y + height / 2)))
+    h.click(x + width - 14, y + height / 2)
+    h.until("the close button of a tab of the toolbar", lambda: window_ids_of(session_id) == ids[1:])
+    expect(h.inspect(session_id)["active_window_id"] == ids[-1],
+           "the close button of a tab also selected the tab")
+
+    other = h.rexj("new", "closing-two", "--", *SHELL)["session_id"]
+    for _ in range(2):
+        h.rex("window", "new", "-s", other, "--", *SHELL)
+    h.do("client.sidebar.toggle")
+    try:
+        h.do("client.sidebar.filter.focus")
+        h.type("closing")
+        h.until("the rows of the two sessions", lambda: h.state()["sidebar_filter"] == "closing"
+                and len(h.state()["sidebar_tab_bounds"]) == 5)
+        time.sleep(0.3)
+
+        def row_of(window_id):
+            return next(row for row in h.state()["sidebar_tab_bounds"] if row["window_id"] == window_id)["bounds"]
+
+        # The rows of a session that is not on screen.
+        ids = window_ids_of(other)
+        x, y, _, height = row_of(ids[0])
+        h.click(x + 60, y + height / 2, button=2)
+        h.until("a middle click to close a tab of the sidebar", lambda: window_ids_of(other) == ids[1:])
+        h.until("the sidebar to lose the row", lambda: len(h.state()["sidebar_tab_bounds"]) == 4)
+        time.sleep(0.3)
+
+        x, y, width, height = row_of(ids[1])
+        h.xdo("mousemove", str(int(x + 60)), str(int(y + height / 2)))
+        h.click(x + width - 16, y + height / 2)
+        h.until("the close button of a tab of the sidebar", lambda: window_ids_of(other) == ids[2:])
+        expect(h.state()["selection"]["session_id"] == session_id,
+               "the close button of a row also selected its session")
+    finally:
+        h.do("client.sidebar.filter.focus")
+        h.key("Escape")
+        h.do("client.sidebar.toggle")
+        h.rex("session", "kill", other, check=False)
+
+
 def test_toolbar_menu(h):
     """Opens the menu of the empty toolbar and the empty sidebar, and changes the view from it."""
     session_id, _ = h.fresh_session("toolbar-menu")
@@ -2981,6 +3045,7 @@ TESTS = [
     ("terminal-settings", test_terminal_settings),
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
+    ("closing-tabs", test_closing_tabs),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),
     ("busy-rows", test_busy_rows),

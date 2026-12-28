@@ -1,6 +1,6 @@
 # How rex-gnome compares with Rex for Mac
 
-rex-gnome aims to feel familiar to Rex for Mac users, with GNOME parts. This page compares the two apps. The Mac measurements come from Rex 1.0.0 (build 2275).
+rex-gnome aims to feel familiar to Rex for Mac users, with GNOME parts. This page compares the two apps. The Mac measurements come from Rex 1.0.0 (build 2275). The clicks on tabs come from Rex 1.0.2 (build 2522).
 
 Sizes are in points, from the accessibility tree and screenshots of the Mac app. Colors are from the opaque "Classic" interface style, which suits GTK better than the glass styles.
 
@@ -10,7 +10,7 @@ Sizes are in points, from the accessibility tree and screenshots of the Mac app.
 | --- | --- | --- |
 | Toolbar | 46 high. Window controls, session button, tab tray, then Activity, Command Palette, New Tab. | An `AdwHeaderBar`, 46 high. Sidebar toggle, session button, tab tray, then Activity, Command Palette, New Tab, window controls. |
 | Toolbar place | Above or below the panes, or a sidebar on the left or right. It can show on hover, or stay hidden until Reveal Toolbar. | Same. |
-| Tab tray | 34 high, fully rounded. Pills 30 high, 66 to 242 wide, no gap. Scrolls when full. | Same shape. Pills size to their title, up to 26 characters. Scrolls when full. Tabs can fill the toolbar. |
+| Tab tray | 34 high, fully rounded. Pills 30 high, 66 to 242 wide, no gap. Scrolls when full. | Same shape. Pills size to their title, up to 26 characters. Scrolls when full. Tabs can fill the toolbar. A tab has a close button on hover, and a middle click closes it. |
 | Tab icons | A tile for each pane, up to 5, with the focused pane's in front. About 180 program glyphs, in color. | An icon for each pane, up to 5. 17 symbolic icons for kinds of program, in color. |
 | Selected tab | Raised pill with a hairline outline and a soft shadow. | Same. |
 | Panes | Cards with a 10 radius, 8 apart, 8 from the window's edge. Compact panes have lines between them. | Same. |
@@ -18,7 +18,7 @@ Sizes are in points, from the accessibility tree and screenshots of the Mac app.
 | Focus | The focused pane has full-strength text and a brighter border. Others drop to 70% opacity. A setting adds a colored highlight. | Same. |
 | Exited program | An "Exited" pill at the top right of a pane that stays open. | Same, with the exit code when it is not zero. |
 | Terminal inset | 10 left, 2 below the header. Padding X and Padding Y change it. | 10 left and right, 6 above and below. The same two settings change it. |
-| Sidebar | 240 wide. Host, then sessions as small headings, then tabs as rows 30 high. No indentation. Buttons on hover, and a bar below with Filter Hosts, New Session, and Add Remote Host. | Same structure, in an `AdwOverlaySplitView`. Tab rows drag to a new place, or onto another session. Session headings drag to a new place. |
+| Sidebar | 240 wide. Host, then sessions as small headings, then tabs as rows 30 high. No indentation. Buttons on hover: New Session and Collapse Host on a host, New Tab and Collapse Session on a session, and a close button on a tab. A middle click closes a tab. A bar below with Filter Hosts, New Session, and Add Remote Host. | Same structure, in an `AdwOverlaySplitView`. New Session on a host, New Tab on a session, and a close button on a tab. A middle click closes a tab. The menu of a session collapses it. Tab rows drag to a new place, or onto another session. Session headings drag to a new place. |
 | Palette | 330 wide, rows 28 high, 16 radius, a footer with key hints. | 420 wide, to fit longer key names. Rows 28 high. The footer offers Ctrl+Return to change a command's shortcut. |
 | Session picker | A small menu under the session button. | The palette, with sessions grouped by host and a row that creates one. |
 | Settings | A window with a list of sections, a search field, and a Developer section. | A dialog with the same nine sections and a search field. It has no Developer section. |
