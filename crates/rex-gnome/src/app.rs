@@ -86,6 +86,8 @@ pub struct App {
     sidebar: gtk::ListBox,
     /// Narrows the sidebar to the sessions and tabs whose names match.
     pub(crate) sidebar_filter: gtk::SearchEntry,
+    /// A hidden widget whose text color is the background of a pane.
+    pane_color: gtk::Box,
     session_label: gtk::Label,
     host_label: gtk::Label,
     /// The toolbar, and the view that holds it above or below the panes.
@@ -343,6 +345,10 @@ impl App {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&split));
         overlay.add_overlay(&key_hints);
+        let pane_color = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        pane_color.add_css_class("pane-color");
+        pane_color.set_visible(false);
+        overlay.add_overlay(&pane_color);
         overlay.add_overlay(&palette.root);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
@@ -354,6 +360,7 @@ impl App {
             split,
             sidebar,
             sidebar_filter,
+            pane_color,
             session_label,
             host_label,
             header,
@@ -722,6 +729,12 @@ impl App {
             app,
             move |_| app.apply_settings()
         ));
+        // High contrast can change the system's colors.
+        adw::StyleManager::default().connect_high_contrast_notify(glib::clone!(
+            #[weak]
+            app,
+            move |_| app.apply_settings()
+        ));
 
         if application.lookup_action("do").is_none() {
             app.install_actions(application);
@@ -765,12 +778,11 @@ impl App {
         } else {
             &settings.theme_light
         };
-        let theme = Rc::new(theme::find(name, dark));
-        let theme_changed = **self.theme.borrow() != *theme;
-        self.theme.replace(theme.clone());
+        let mut theme = theme::find(name, dark);
         style::load(
             &theme,
             &style::Look {
+                system_colors: settings.system_colors,
                 tint: settings.tint,
                 inactive_opacity: settings.inactive_pane_opacity,
                 inactive_surface: settings.inactive_surface_opacity,
@@ -781,6 +793,14 @@ impl App {
                 sidebar_text_size: settings.sidebar_text_size,
             },
         );
+        if settings.system_colors {
+            // The background on screen is the system's. The terminals and
+            // their programs have to know it, to choose colors that read
+            // well on it.
+            theme.background = theme::from_rgba(&self.pane_color.color());
+        }
+        let theme_changed = **self.theme.borrow() != theme;
+        self.theme.replace(Rc::new(theme));
         self.apply_layout(&settings);
 
         let mut font = settings.font_description();
@@ -990,6 +1010,7 @@ impl App {
             smoothing: settings.font_smoothing,
             contrast: settings.contrast,
             force_palette: settings.force_palette,
+            clear_background: settings.system_colors,
             bold_bright: match settings.bold_bright.as_str() {
                 "always" => true,
                 "light_themes" => !dark,
@@ -1913,6 +1934,9 @@ impl App {
         }
         if active {
             button.add_css_class("active");
+            // libadwaita's name for a header bar button with a background.
+            // GTK styles that clear the others keep this one.
+            button.add_css_class("raised");
         }
         button.set_child(Some(&content));
         button.set_focus_on_click(false);
@@ -3268,6 +3292,7 @@ fn sidebar_host_row(label: &str, state: &str, connected: bool) -> (gtk::ListBoxR
     new_session.set_visible(connected);
     content.append(&new_session);
     let row = gtk::ListBoxRow::new();
+    row.add_css_class("sidebar-host-row");
     row.set_child(Some(&content));
     (row, new_session)
 }

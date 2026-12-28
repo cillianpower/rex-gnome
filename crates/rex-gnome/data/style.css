@@ -1,6 +1,13 @@
-window.rex-window,
-window.rex-window .sidebar-pane {
+window.rex-window {
   background-color: @canvas@;
+  color: @text@;
+}
+
+/* Only the window's own sidebar: libadwaita's class is also on the one in
+   Settings, which keeps the colors of its dialog. */
+
+window.rex-window overlay-split-view .sidebar-pane {
+  background-color: @sidebar@;
   color: @text@;
 }
 
@@ -164,10 +171,17 @@ window.rex-window .sidebar-pane {
   border-width: @active_border_width@;
 }
 
+/* Never on screen. The app reads the color of a pane from it, which only GTK
+   knows when it comes from the system. */
+
+.pane-color {
+  color: @pane@;
+}
+
 /* A header that isn't always shown lies over the top of the terminal. */
 
 .pane-header.over {
-  background-color: @pane@;
+  background-color: @header_over@;
   border-bottom: 1px solid @pane_border@;
 }
 
@@ -189,7 +203,7 @@ rex-pane-layout.compact .pane:not(.floating) {
   padding: 2px 10px;
   border-radius: 11px;
   font-size: 0.85em;
-  background-color: @tab_selected@;
+  background-color: @chip@;
   border: 1px solid @pane_border_focused@;
   color: @text_secondary@;
 }
@@ -212,7 +226,7 @@ rex-pane-layout.compact .pane:not(.floating) {
   padding: 0 12px;
   border-radius: 14px;
   border: 1px solid @pane_border_focused@;
-  background-color: @tab_selected@;
+  background-color: @chip@;
   color: @text@;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
@@ -305,18 +319,37 @@ rex-pane-layout.compact .pane:not(.floating) {
   outline: none;
 }
 
+/* Space sets each host apart from the rows of the one before. */
+
+.sidebar-list row.sidebar-host-row:not(:first-child) {
+  margin-top: 16px;
+}
+
 .sidebar-host {
   min-height: 25px;
-  padding: 4px 8px;
+  padding: 4px 10px;
   font-size: 0.92em;
   font-weight: 500;
 }
 
 .sidebar-session {
-  padding: 10px 8px 3px;
+  padding: 10px 10px 3px;
   font-size: 0.85em;
   font-weight: 500;
   color: @text_secondary@;
+}
+
+/* A host's first session belongs to the host above it. */
+
+.sidebar-list row.sidebar-host-row + row .sidebar-session {
+  padding-top: 4px;
+}
+
+/* The icons are as large as a tab's, so that the names line up. */
+
+.sidebar-host > image,
+.sidebar-action > image {
+  -gtk-icon-size: 14px;
 }
 
 .sidebar-tab {
@@ -375,7 +408,7 @@ rex-pane-layout.compact .pane:not(.floating) {
 
 .palette-list row:selected {
   background-color: @highlight@;
-  color: #ffffff;
+  color: @highlight_text@;
 }
 
 .palette-row {

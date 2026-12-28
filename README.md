@@ -107,7 +107,7 @@ Open the settings with Ctrl+comma, or with Settings… in the command palette. T
 
 Each setting that Rex for Mac has an action for has the same action here, such as `client.setting.interface.toolbar.layout`. The command palette lists the switches and the choices. Bind a key to one in `init.lua`, or run one with `rex -C CLIENT do`.
 
-A theme sets the terminal colors, and the window colors follow from them. The app also reads themes in [Ghostty's format](https://ghostty.org/docs/features/theme) from `~/.config/rex-gnome/themes` and `~/.config/ghostty/themes`. Settings > Themes > Import Theme also reads iTerm `.itermcolors` files.
+A theme sets the terminal colors, and the window colors follow from them. To give the window the colors of other GTK apps, turn on Settings > Interface > Use System Colors. The theme then colors only the text in the terminals. The app also reads themes in [Ghostty's format](https://ghostty.org/docs/features/theme) from `~/.config/rex-gnome/themes` and `~/.config/ghostty/themes`. Settings > Themes > Import Theme also reads iTerm `.itermcolors` files.
 
 ## Keys
 

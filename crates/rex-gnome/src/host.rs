@@ -315,9 +315,10 @@ impl Host {
         glib::spawn_future_local(async move { host.run().await });
     }
 
-    /// Whether this is the server on this machine.
+    /// Whether this is the server on this machine. A listed host is not,
+    /// even at a socket path: that can be the near end of an SSH forward.
     pub fn is_local(&self) -> bool {
-        matches!(&self.address, Address::Direct(endpoint) if endpoint.is_local())
+        self.list_id.is_none() && matches!(&self.address, Address::Direct(endpoint) if endpoint.is_local())
     }
 
     /// Where the server is reached right now, for data connections.

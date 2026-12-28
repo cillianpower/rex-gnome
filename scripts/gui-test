@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # REX_GNOME_BIN names another build of the app to test.
@@ -101,6 +102,13 @@ rex.bind("ctrl+shift+u", "client.mode.enter", { name = "pass" })
 rex.bind("pass/escape", "client.mode.exit")
 rex.unbind("pass/ctrl+shift+y")
 rex.bind("ctrl+shift+f11", "no_such_action_anywhere")
+"""
+
+# Asks the terminal for its background color, and prints the answer.
+BACKGROUND_QUERY = r"""
+printf '\033]11;?\033\\'
+IFS= read -rs -t 3 -d '\' reply
+echo "background ${reply#*rgb:}" | tr -d '\033'
 """
 
 
@@ -425,6 +433,43 @@ class Harness:
 def expect(condition, message):
     if not condition:
         raise Failure(message)
+
+
+def pixel(path, x, y):
+    """The color of one pixel of a PNG picture, as GTK writes them: 8 bits
+    to a channel, and not interlaced."""
+    with open(path, "rb") as file:
+        data = file.read()
+    position, packed = 8, b""
+    while position < len(data):
+        length = int.from_bytes(data[position:position + 4], "big")
+        kind, body = data[position + 4:position + 8], data[position + 8:position + 8 + length]
+        if kind == b"IHDR":
+            width, depth, color = int.from_bytes(body[:4], "big"), body[8], body[9]
+            expect(depth == 8 and color in (2, 6), f"{path} is not an 8-bit color picture")
+        elif kind == b"IDAT":
+            packed += body
+        position += length + 12
+    size = 4 if color == 6 else 3
+    stride = width * size
+    raw, above = zlib.decompress(packed), bytearray(stride)
+    for row in range(int(y) + 1):
+        start = row * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):
+            left = line[i - size] if i >= size else 0
+            corner = above[i - size] if i >= size else 0
+            if kind == 1:
+                line[i] = (line[i] + left) & 255
+            elif kind == 2:
+                line[i] = (line[i] + above[i]) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (left + above[i]) // 2) & 255
+            elif kind == 4:
+                guess = left + above[i] - corner
+                line[i] = (line[i] + min((left, above[i], corner), key=lambda near: abs(guess - near))) & 255
+        above = line
+    return "#" + bytes(above[int(x) * size:int(x) * size + 3]).hex()
 
 
 # The tests. Each makes its own session, so they don't depend on each other.
@@ -1616,6 +1661,41 @@ def test_sidebar_and_hosts(h):
     h.until("the session to collapse", lambda: session_id in h.state()["collapsed"])
     h.do("session.expand")
     h.until("the session to expand", lambda: session_id not in h.state()["collapsed"])
+
+    # Hosts from the server's list. One is at a socket path, as at the near
+    # end of an SSH forward, and has an empty host list of its own.
+    remote = os.path.join(h.dir, "forward.sock")
+    h.start_server("forward-server", remote, "forward-state")
+    listed = {"forwarded": f"unix://{remote}", "switched-off": "http://127.0.0.1:1"}
+    ids = [h.api("hosts.put", {"host": {"label": label, "endpoints": [address]}})["host"]["id"]
+           for label, address in listed.items()]
+
+    def host_states():
+        return {host["label"]: (host["local"], host["state"]) for host in h.state()["hosts"]}
+
+    try:
+        h.until("the forwarded host to connect", lambda: host_states()["forwarded"][1] == "connected")
+        # Its list must not take the place of this server's.
+        time.sleep(1)
+        states = host_states()
+        expect(set(states) == {"This Computer", *listed}, f"hosts went missing: {states}")
+        expect(states["This Computer"][0] and not states["forwarded"][0], "a listed host counts as this computer")
+
+        # Space sets a host apart from the row above it.
+        def gaps():
+            rows = h.state()["sidebar_rows"]
+            return {row["text"]: round(row["bounds"][1] - above["bounds"][1] - above["bounds"][3])
+                    for above, row in zip(rows, rows[1:])}
+
+        h.until("16 pixels above each listed host, and none above other rows",
+                lambda: (found := gaps()) and set(listed) <= set(found)
+                and all(gap == (16 if text in listed else 0) for text, gap in found.items()))
+        h.shot("sidebar-hosts")
+    finally:
+        for host_id in ids:
+            h.api("hosts.remove", {"id": host_id})
+        h.stop("forward-server")
+    h.until("the removed hosts to go", lambda: set(host_states()) == {"This Computer"})
     h.do("client.sidebar.toggle")
     h.until("the sidebar to close", lambda: not h.state()["sidebar"])
 
@@ -1920,6 +2000,83 @@ def test_themes_and_settings(h):
     expect(h.state()["dialog_open"], "Escape closed Settings while its search field had text")
     h.key("Escape")
     h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
+
+
+def test_system_colors(h):
+    """With the system colors on, the window and the terminals follow the user's gtk.css."""
+    config = os.path.join(h.dir, "config")
+    path = os.path.join(config, "rex-gnome", "settings.ini")
+    styles = os.path.join(config, "gtk-4.0", "gtk.css")
+    session_id, block_id = h.fresh_session("system-colors")
+
+    def colors(name):
+        """The toolbar's color between its buttons, and a terminal's in an empty place."""
+        picture, state = h.shot(name), h.state()
+        left, top = state["surface_offset"]
+        x, y, width, _ = h.pane(block_id)["bounds"]
+        toolbar = state["toolbar"]["bounds"]
+        return (pixel(picture, left + toolbar[0] + toolbar[2] / 2, top + toolbar[1] + 4),
+                pixel(picture, left + x + width / 2, top + y + 120))
+
+    def restart(settings):
+        h.stop_app()
+        with open(path, "w") as file:
+            file.write(settings)
+        h.start_app()
+        h.action("select-session", "system-colors")
+        h.until("the pane", lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["bounds"])
+
+    with open(path) as file:
+        text = file.read()
+    # The file may hold the key already, and the last one read wins.
+    lines = [line for line in text.splitlines() if not line.startswith("system-colors=")]
+    without = "\n".join(lines) + "\n"
+    if "[appearance]" not in without:
+        without += "\n[appearance]\n"
+    os.makedirs(os.path.dirname(styles), exist_ok=True)
+    try:
+        with open(styles, "w") as file:
+            file.write("@define-color window_bg_color #203040;\n@define-color view_bg_color #405060;\n")
+        restart(without)
+        expect(colors("system-colors-off") == ("#090d13", "#0d1117"), "the theme's colors changed with the setting off")
+        restart(without.replace("[appearance]", "[appearance]\nsystem-colors=true", 1))
+        h.until("the window and the terminal to take the colors of gtk.css",
+                lambda: colors("system-colors-on") == ("#203040", "#405060"))
+        # Programs that ask for the background learn the one on screen, and
+        # so do the ones that ask after the setting changes.
+        query = os.path.join(h.dir, "background.sh")
+        with open(query, "w") as file:
+            file.write(BACKGROUND_QUERY)
+
+        def told(color):
+            def answered():
+                h.enter(f"clear; bash {query}")
+                time.sleep(0.5)
+                return "background " + "/".join(part * 2 for part in color) in h.text(block_id)
+            return answered
+
+        h.click(*h.cell(h.pane(block_id), 30, 10))
+        h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+        h.until("a program to learn the system's background", told(("40", "50", "60")))
+        h.do("client.setting.interface.appearance.system_colors", {"value": False})
+        h.until("the theme's colors again", lambda: colors("system-colors-toggled") == ("#090d13", "#0d1117"))
+        h.until("a program to learn the theme's background", told(("0d", "11", "17")))
+        h.do("client.setting.interface.appearance.system_colors", {"value": True})
+        h.until("the system's colors again", lambda: colors("system-colors-again") == ("#203040", "#405060"))
+        # A background that a program sets still shows.
+        pane = h.pane(block_id)
+        h.click(*h.cell(pane, 30, 10))
+        h.until("the pane to take the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+        h.enter(r"printf '\033]11;#804020\007'")
+        h.until("the program's background", lambda: colors("system-colors-program")[1] == "#804020")
+        with open(os.path.join(h.dir, "app.log")) as file:
+            expect("Theme parser" not in file.read(), "GTK could not read the styles")
+    finally:
+        h.stop_app()
+        os.remove(styles)
+        with open(path, "w") as file:
+            file.write(text)
+        h.start_app()
 
 
 def test_activity(h):
@@ -2345,6 +2502,7 @@ TESTS = [
     ("askpass", test_askpass),
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
+    ("system-colors", test_system_colors),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Use System Colors, in Settings > Interface. The window takes the colors of libadwaita in place of the theme's, so it follows the accent color, high contrast, and your own `gtk.css`. Terminals show the same background, and programs that ask for the background color learn it. It is off by default.
+- The `client.setting.interface.appearance.system_colors` action turns Use System Colors on and off.
+- The sidebar has space above each host. The names and icons of hosts, sessions, and tabs line up.
+- The sidebar in Settings has the colors of its dialog, not the colors of the theme.
+- A host in the host list with a socket address no longer counts as this computer. The other hosts disappeared from the sidebar when it connected.
+
 ## 0.1.1 - 2026-12-13
 
 ### Questions, keys, and status

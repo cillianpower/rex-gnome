@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use ghostty_vt::Rgb;
-use gtk::glib;
+use gtk::{gdk, glib};
 use serde_json::{Value, json};
 
 /// The default colors of a terminal.
@@ -97,6 +97,12 @@ fn parse_color(value: &str) -> Option<Rgb> {
 
 pub fn hex(color: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+}
+
+/// A color of GTK's, without its transparency.
+pub fn from_rgba(color: &gdk::RGBA) -> Rgb {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgb::new(channel(color.red()), channel(color.green()), channel(color.blue()))
 }
 
 /// How bright a color looks, from 0 for black to 1 for white.

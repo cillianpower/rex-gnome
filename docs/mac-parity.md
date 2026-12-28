@@ -44,7 +44,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Key bindings | From `init.lua`, with sequences and modes. Shortcuts can also be recorded in the app. | Same. Recorded shortcuts go to the server as the `overrides` layer. |
 | Remote Control | Off by default. Other clients can run the app's actions when it is on. | Same. |
 | Hosts | Local, HTTPS, HTTP, and SSH, with prompts for passphrases and host keys. The app keeps its own list. | Same addresses, with the fallback for a bare host name and the account for a login server. The app is `ssh`'s askpass program, so `ssh` asks in a dialog. The list is the local server's, which the `rex` command shares. With no local server, the app keeps its own. |
-| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 63 of the 86, with the same names and arguments. |
+| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 63 of the 86, with the same names and arguments. Use System Colors has an action of its own. |
 | Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
 | Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
 | Themes | 41 built in, and import from Ghostty and iTerm. The theme colors the window too. | 34 built in from open source themes, Ghostty theme files, and import from Ghostty and iTerm. The theme colors the window too. Rex's own themes are its artwork, so they are not included. |
@@ -93,6 +93,7 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - **The quick terminal** is a separate window that shows the session named `quick`. GNOME does not let apps use global keys. To get a key for it, bind `gapplication action io.github.grikomsn.RexGnome do "'client.quick_terminal.toggle'"` in Settings > Keyboard > Custom Shortcuts. Its settings are the host, its size, and whether it hides when it loses the keyboard.
 - **Port forwarding** and **copying files to another machine** use the `rex` command, which Rex installs with its server.
 - **Tab previews** show the last lines of text in the tab, not a picture.
+- **Use System Colors** gives the window and the terminal backgrounds the colors of libadwaita. The Mac app has no such setting. Its action is `client.setting.interface.appearance.system_colors`. It is off by default.
 - **Sounds** are the desktop's own, from its sound theme. They are off by default.
 - **Program icons** are 17 symbolic icons for kinds of program. Rex's glyphs are its artwork, so they are not included.
 - **Updates** come from the package manager, so the update actions of the Mac app are not here. The privacy permissions of the Mac app are not here either, because Linux does not need them.
