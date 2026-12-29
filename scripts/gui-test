@@ -124,6 +124,12 @@ def variant(text):
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def accepts(path):
+    """Whether a server takes connections on a socket. Its file is there a moment before that."""
+    with socket.socket(socket.AF_UNIX) as probe:
+        return probe.connect_ex(path) == 0
+
+
 class Harness:
     def __init__(self):
         runtime = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
@@ -227,10 +233,13 @@ class Harness:
             if os.path.exists(f"/tmp/.X11-unix/X{number}"):
                 continue
             self.display = f":{number}"
-            process = self.spawn("xvfb", ["Xvfb", self.display, "-screen", "0", f"{size}x24", "-nolisten", "tcp"])
+            # Without -noreset, the display starts over when the app quits, and
+            # the next app may find it closed.
+            process = self.spawn("xvfb", ["Xvfb", self.display, "-screen", "0", f"{size}x24", "-nolisten", "tcp",
+                                          "-noreset"])
             try:
                 self.until("the display to start",
-                           lambda: process.poll() is None and os.path.exists(f"/tmp/.X11-unix/X{number}"),
+                           lambda: process.poll() is None and accepts(f"/tmp/.X11-unix/X{number}"),
                            timeout=5)
                 return
             except Failure:
