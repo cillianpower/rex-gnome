@@ -16,6 +16,10 @@
 
 - The session button shows the host beside the session's name, not under it. The toolbar is now 46 high, as in other GNOME apps, and a `gtk.css` that makes header bars shorter works on it.
 
+### Tabs
+
+- The close button of a tab stays clear of the title when your `gtk.css` changes the padding of buttons. Before, it lay over the end of the title.
+
 ## 0.3.0 - 2026-12-29
 
 ### Links

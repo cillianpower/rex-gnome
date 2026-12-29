@@ -392,6 +392,9 @@ impl TabButton {
         content.append(&label);
         content.append(&muted);
         content.append(&status);
+        // Room for the close button. It is not padding in the style sheet,
+        // because a user's gtk.css can change the padding of buttons.
+        content.set_margin_end(22);
 
         let button = gtk::Button::new();
         button.add_css_class("flat");
@@ -442,6 +445,14 @@ impl TabButton {
         // libadwaita's name for a header bar button with a background. GTK
         // styles that clear the others keep this one.
         set_class(&self.button, "raised", info.active);
+    }
+
+    /// The space between the title and the icon of the close button. Less
+    /// than zero means that the icon lies over the title.
+    pub fn close_gap(&self) -> Option<f32> {
+        let title = self.label.compute_bounds(&self.item)?;
+        let icon = self.close.first_child()?.compute_bounds(&self.item)?;
+        Some(icon.x() - (title.x() + title.width()))
     }
 
     fn show_icons(&self, info: &TabInfo) {
