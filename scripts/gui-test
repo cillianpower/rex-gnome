@@ -980,7 +980,8 @@ def test_behavior_settings(h):
         keeper = h.blocks(session_id)[0][0]
         h.click(*h.cell(h.pane(keeper), 30, 10))
         h.until("the pane to take the keyboard", lambda: h.pane(keeper)["has_keyboard_focus"])
-        h.enter(r"""printf '\e]2;my-own-title\e\\'""")
+        # The pane may have the user's shell, whose prompt can set a title too.
+        h.enter(r"""unset PROMPT_COMMAND; printf '\e]2;my-own-title\e\\'""")
         generated = tab()["title"]
         expect("my-own-title" not in generated, f"the tab took the program's title: {generated}")
         setting("terminal.titles.prefer_generated", {"value": False})
