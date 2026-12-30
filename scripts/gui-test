@@ -1412,6 +1412,77 @@ def test_floating_panes(h):
     h.until("a new floating terminal", lambda: floating_layer(h, session_id) is not None)
 
 
+def test_drag_panes(h):
+    """A pane that is dragged by its header onto another swaps with it, or goes beside it."""
+    session_id, first = h.fresh_session("drag-panes")
+    h.do("pane.split.right")
+    h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+    second = next(block for block in h.blocks(session_id)[0] if block != first)
+    h.until("the second pane's place", lambda: h.pane(second) and h.pane(second)["on_screen"]
+            and h.pane(second)["bounds"][0] > h.pane(first)["bounds"][0] + 100)
+
+    def place(block_id):
+        x, y, width, height = h.pane(block_id)["bounds"]
+        return x, y, width, height
+
+    def drag(block_id, target, across, down, drop=True):
+        """Drags a pane's header, which is above its terminal, to a share of another terminal."""
+        x, y, _, _ = place(block_id)
+        to_x, to_y, width, height = place(target)
+        end = (to_x + width * across, to_y + height * down)
+        h.xdo("mousemove", str(int(x + 80)), str(int(y - 18)))
+        h.xdo("mousedown", "1")
+        for step in range(1, 9):
+            h.xdo("mousemove", str(int(x + 80 + (end[0] - x - 80) * step / 8)),
+                  str(int(y - 18 + (end[1] - y + 18) * step / 8)))
+            time.sleep(0.02)
+        if drop:
+            h.xdo("mouseup", "1")
+
+    # The middle of the other pane swaps the two.
+    drag(first, second, 0.5, 0.5, drop=False)
+    h.until("a mark over the whole of the other pane", lambda: h.state()["pane_drop"] == [0.5, 0, 0.5, 1])
+    h.shot("drag-pane-swap")
+    h.xdo("mouseup", "1")
+    h.until("the panes to swap", lambda: place(first)[0] > place(second)[0] + 100)
+    expect(h.state()["pane_drop"] is None, "the mark stayed after the drop")
+
+    # Near the bottom, it goes below the other pane.
+    drag(first, second, 0.5, 0.95, drop=False)
+    h.until("a mark over the bottom half", lambda: h.state()["pane_drop"] == [0, 0.5, 0.5, 0.5])
+    h.shot("drag-pane-beside")
+    h.xdo("mouseup", "1")
+    h.until("the pane to go below the other", lambda: place(first)[1] > place(second)[1] + 100
+            and abs(place(first)[0] - place(second)[0]) < 2)
+    # Near the left edge, it goes to the left.
+    drag(first, second, 0.03, 0.5)
+    h.until("the pane to go to the left", lambda: place(first)[0] < place(second)[0] - 100
+            and abs(place(first)[1] - place(second)[1]) < 2)
+
+    # Escape, and a drop on the pane itself, leave everything in place.
+    before = place(first), place(second)
+    drag(first, second, 0.5, 0.5, drop=False)
+    h.until("the mark", lambda: h.state()["pane_drop"])
+    h.xdo("key", "Escape")
+    h.until("Escape to end the drag", lambda: h.state()["pane_drop"] is None)
+    h.xdo("mouseup", "1")
+    drag(first, first, 0.5, 0.5)
+    time.sleep(0.5)
+    expect((place(first), place(second)) == before, "a canceled drag moved a pane")
+
+    # The buttons in the header still take clicks, and a zoomed pane stays.
+    h.do("pane.focus.right")
+    h.until("the second pane to have the focus", lambda: h.pane(second)["has_keyboard_focus"])
+    x, y, width, _ = place(second)
+    h.click(x + width - 34, y - 18)
+    h.until("the zoom button to work", lambda: not h.pane(first)["on_screen"])
+    drag(second, second, 0.5, 0.5, drop=False)
+    expect(h.state()["pane_drop"] is None, "a zoomed pane can be dragged")
+    h.xdo("mouseup", "1")
+    h.do("pane.zoom")
+    h.until("both panes", lambda: h.pane(first)["on_screen"])
+
+
 def test_copy_mode(h):
     """Moves through the text with the keyboard and copies from it."""
     session_id, block_id = h.fresh_session("copy-mode")
@@ -3823,6 +3894,7 @@ TESTS = [
     ("search-follows-output", test_search_follows_output),
     ("program-copy", test_program_copy),
     ("floating-panes", test_floating_panes),
+    ("drag-panes", test_drag_panes),
     ("copy-mode", test_copy_mode),
     ("tab-and-pane-actions", test_tab_and_pane_actions),
     ("pickers", test_pickers),

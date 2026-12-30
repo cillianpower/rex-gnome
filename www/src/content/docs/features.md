@@ -9,6 +9,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 
 - Sessions, tabs, and split panes, live from the server
 - Zoom, and floating panes that move, resize, and minimize
+- Panes that you drag by their header, to swap with another pane or go beside it
 - The local server, and hosts over HTTPS, HTTP, and SSH
 - Hosts that the app keeps itself, for a machine with no Rex server
 - Accounts of a login server
@@ -41,6 +42,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Terminal drawing | Images (Kitty graphics) |
 | Files | Quick Look previews of files |
 | Tabs | Picture previews of tabs |
+| Panes | Dropping a pane on a tab |
 | Quick terminal | A key that shows it from any app |
 | Links | Pairing with a server from a `rex://pair` link |
 | Settings | Some settings of Rex for Mac |

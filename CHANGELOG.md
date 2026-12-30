@@ -14,6 +14,7 @@
 
 ### Panes
 
+- Drag a pane by its header onto another pane. In the middle of that pane, the two swap. Near an edge, the dragged pane goes to that side. A mark shows the new place. Escape cancels the drag.
 - With Use System Colors, the command palette, the find bar, the key hints, and floating panes hide the text of the terminal behind them. Before, a `gtk.css` with translucent colors let the text show through.
 
 ### Sidebar

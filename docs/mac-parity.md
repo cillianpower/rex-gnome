@@ -52,6 +52,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Links to the app | `rex://session/…` shows a session, and a tab and a pane of it. `rex://settings/…` opens Settings. `rex://pair?…` pairs the device with a server. | Same for sessions and Settings. The desktop gives the links to the app through its launcher. A pairing link shows a message. |
 | Themes | 41 built in, and import from Ghostty and iTerm. The theme colors the window too. | 34 built in from open source themes, Ghostty theme files, and import from Ghostty and iTerm. The theme colors the window too. Rex's own themes are its artwork, so they are not included. |
 | Zoom | The pane fills the tab. | Same. |
+| Moving panes | A pane drags by its title, or from anywhere with Command, and a highlight shows where it goes. Escape cancels the drag. A pane also drops on a tab, or between two tabs to get its own. | A pane drags by its header. The middle of another pane swaps the two, and an edge puts it on that side. A mark shows the place. Escape cancels the drag. Dragging from anywhere, and dropping on tabs, are not here. The menu of a pane moves it to a new tab. |
 | Floating panes | Drawn over the layout. Can be moved, resized, and minimized into chips. | Same: moved by the header, resized by the right and bottom edges, minimized into chips. |
 
 ## Keys

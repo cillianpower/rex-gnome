@@ -61,6 +61,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Works | Not yet |
 | --- | --- |
 | Sessions, tabs, and split panes, live from the server. Zoom, and floating panes that move, resize, and minimize. | |
+| Panes that you drag by their header, to swap with another pane or go beside it | Dropping a pane on a tab |
 | The local server, and hosts over HTTPS, HTTP, and SSH. Prompts for SSH passphrases and host keys. | |
 | Hosts that the app keeps itself, for a machine with no Rex server. Accounts of a login server. | |
 | Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, links, and ligatures | Images (Kitty graphics) |

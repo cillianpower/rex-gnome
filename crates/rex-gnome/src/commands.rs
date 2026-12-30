@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::host::Host;
+use crate::layout::Placement;
 use crate::palette::Item;
 use crate::perform::{ActionError, ActionResult};
 use crate::terminal::copy_mode::{FindChar, SelectKind};
@@ -784,6 +785,31 @@ impl App {
             json!({"session_id": session_id, "block_id": block_id, "other_block_id": other}),
         );
         Ok(Value::Null)
+    }
+
+    /// Moves a pane that was dragged onto another one.
+    pub(crate) fn drop_pane(self: &Rc<Self>, block_id: &str, other: &str, placement: Placement) {
+        let Some((client, session_id)) = self.target() else {
+            return;
+        };
+        match placement {
+            Placement::Swap => self.send(
+                &client,
+                "session.swap_blocks",
+                json!({"session_id": session_id, "block_id": block_id, "other_block_id": other}),
+            ),
+            Placement::Beside { vertical, before } => self.send(
+                &client,
+                "session.move_block",
+                json!({
+                    "session_id": session_id,
+                    "block_id": block_id,
+                    "anchor_block_id": other,
+                    "direction": if vertical { "vertical" } else { "horizontal" },
+                    "side": if before { "before" } else { "after" },
+                }),
+            ),
+        }
     }
 
     fn close_other_panes(self: &Rc<Self>) -> ActionResult {

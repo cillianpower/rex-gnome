@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::host::{Address, Change, ConnectionState, Host, Session, display_path};
 use crate::keymap::{Keymap, Lookup};
 use crate::keys::{self, Spelling};
-use crate::layout::{FloatFrame, PaneLayout, SplitHandle};
+use crate::layout::{FloatFrame, PaneLayout, SplitHandle, Tile};
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneAction};
 use crate::rows::{self, SidebarItem, SidebarLook, SidebarRow, TabButton, TabInfo, TabKey};
@@ -747,6 +747,11 @@ impl App {
             #[weak]
             app,
             move |layer_id| app.raise_layer(layer_id)
+        ));
+        app.layout.connect_pane_drop(glib::clone!(
+            #[weak]
+            app,
+            move |block_id, other, placement| app.drop_pane(block_id, other, placement)
         ));
 
         app.palette.set_on_close(glib::clone!(
@@ -2336,6 +2341,15 @@ impl App {
             .map(|block| block.block_id.as_str())
             .collect();
         placed.retain(|(block_id, _)| terminals.contains(&block_id.as_str()));
+        // A zoomed pane has no other to go beside.
+        let tiles = placed
+            .iter()
+            .filter(|(block_id, _)| zoomed.is_none() && !floating.contains(block_id))
+            .map(|(block_id, rect)| Tile {
+                block_id: block_id.clone(),
+                rect: *rect,
+            });
+        self.layout.set_tiles(tiles.collect());
 
         // Drop the panes of blocks that are gone from the session.
         let alive: Vec<&str> = session
@@ -2622,6 +2636,9 @@ impl App {
         let Some(spelling) = keys::spelling(&event) else {
             return glib::Propagation::Proceed;
         };
+        if event.keyval() == gdk::Key::Escape && self.layout.cancel_pane_drag() {
+            return glib::Propagation::Stop;
+        }
         // A character search in copy mode takes the next key's character.
         if let Some(pane) = self.focused_pane()
             && pane.terminal.copy_mode_wants_char()
@@ -3195,6 +3212,7 @@ impl App {
             let bounds = widget.compute_bounds(&self.window)?;
             Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
         };
+        state["pane_drop"] = json!(self.layout.drop_rect());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
         state["tabs_cut"] = json!(
