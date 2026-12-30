@@ -463,10 +463,6 @@ rex-pane-layout.compact .pane:not(.floating) {
   font-size: 0.85em;
 }
 
-.sidebar-filter {
-  margin: 0 8px 6px;
-}
-
 .palette-footer {
   padding: 6px 14px 8px;
   font-size: 0.8em;

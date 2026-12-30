@@ -3152,6 +3152,23 @@ def test_solid_overlays(h):
         h.start_app()
 
 
+def test_sidebar_top(h):
+    """The sidebar's filter is in its top bar, level with the toolbar, and has no empty row over it."""
+    h.fresh_session("sidebar-top")
+    if not h.state()["sidebar"]:
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar", lambda: h.state()["sidebar"])
+    try:
+        h.until("the sidebar to open all the way", lambda: h.state()["sidebar_filter_bounds"][0] >= 0)
+        _, y, width, height = h.state()["sidebar_filter_bounds"]
+        toolbar = h.state()["toolbar"]["bounds"]
+        h.shot("sidebar-top")
+        expect(toolbar[1] <= y and y + height <= toolbar[1] + toolbar[3], f"the filter is at {y}, not in the top bar")
+        expect(width > 120, f"the filter is only {width} wide")
+    finally:
+        h.do("client.sidebar.toggle")
+
+
 def test_toolbar_height(h):
     """The toolbar is as high as other header bars, and a gtk.css that makes those shorter works on it."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
@@ -3825,6 +3842,7 @@ TESTS = [
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
     ("solid-overlays", test_solid_overlays),
+    ("sidebar-top", test_sidebar_top),
     ("toolbar-height", test_toolbar_height),
     ("activity", test_activity),
     ("remote-control", test_remote_control),

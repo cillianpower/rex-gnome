@@ -16,6 +16,10 @@
 
 - With Use System Colors, the command palette, the find bar, the key hints, and floating panes hide the text of the terminal behind them. Before, a `gtk.css` with translucent colors let the text show through.
 
+### Sidebar
+
+- The filter is in the top bar of the sidebar. Before, the bar was empty and the filter was in a row below it.
+
 ### Toolbar
 
 - The tabs use all of the free room in the toolbar. The active tab scrolls into view when the tabs do not fit. A long session name is cut, so it leaves room for the tabs.

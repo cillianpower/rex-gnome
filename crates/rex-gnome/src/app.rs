@@ -220,14 +220,15 @@ impl App {
         sidebar_scroller.set_child(Some(&sidebar));
 
         let sidebar_header = adw::HeaderBar::new();
-        sidebar_header.set_show_title(false);
         let sidebar_filter = gtk::SearchEntry::new();
         sidebar_filter.set_placeholder_text(Some("Filter"));
-        sidebar_filter.add_css_class("sidebar-filter");
+        sidebar_filter.set_hexpand(true);
+        // It shares the row with the window's buttons, which many desktops
+        // don't have on this side, or not at all.
+        sidebar_header.set_title_widget(Some(&sidebar_filter));
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_css_class("sidebar-pane");
         sidebar_view.add_top_bar(&sidebar_header);
-        sidebar_view.add_top_bar(&sidebar_filter);
         sidebar_view.set_content(Some(&sidebar_scroller));
         // Under the list: which hosts it shows, and buttons that add to it.
         let host_filter_button = gtk::MenuButton::new();
@@ -3163,6 +3164,7 @@ impl App {
             let bounds = widget.compute_bounds(&self.window)?;
             Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
         };
+        state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
         state["collapsed_hosts"] = json!(self.collapsed_hosts.borrow().iter().cloned().collect::<Vec<_>>());
         state["menu_checked"] = json!(
