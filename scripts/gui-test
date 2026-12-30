@@ -3231,6 +3231,104 @@ def test_sidebar_top(h):
         h.do("client.sidebar.toggle")
 
 
+def test_sidebar_resize(h):
+    """Dragging the sidebar's edge sets its width, on either side of the window, and the app keeps it."""
+    path = os.path.join(h.dir, "config", "rex-gnome", "settings.ini")
+    # Enough sessions for the list to scroll. Its scrollbar is at the edge.
+    more = [h.rexj("new", f"resize-{number}", "--", *SHELL)["session_id"] for number in range(12)]
+    _, block_id = h.fresh_session("sidebar-resize")
+    with open(path) as file:
+        text = file.read()
+
+    def width():
+        return h.state()["sidebar_bounds"][2]
+
+    def edge():
+        """The middle of the sidebar's edge."""
+        state = h.state()
+        x, y, wide, high = state["sidebar_bounds"]
+        return x + (0 if state["sidebar_side"] == "right" else wide), y + high / 2
+
+    def drag(distance):
+        x, y = edge()
+        h.xdo("mousemove", str(int(x)), str(int(y)), "mousedown", "1")
+        for step in range(1, 9):
+            h.xdo("mousemove", str(int(x + distance * step / 8)), str(int(y)))
+            time.sleep(0.02)
+        h.xdo("mouseup", "1")
+
+    def settled():
+        """The pane's left side, once the sidebar has stopped sliding."""
+        seen = []
+
+        def still():
+            seen.append(h.pane(block_id)["bounds"][0])
+            return len(seen) > 3 and len(set(seen[-4:])) == 1
+
+        h.until("the sidebar to stop sliding", still)
+        return seen[-1]
+
+    try:
+        if not h.state()["sidebar"]:
+            h.do("client.sidebar.toggle")
+        h.until("the sidebar at its usual width", lambda: width() == 240)
+        h.until("the pane beside it", lambda: h.pane(block_id)["bounds"][0] >= 240)
+        left = settled()
+        drag(80)
+        h.until("the sidebar to follow the pointer", lambda: abs(width() - 320) <= 1)
+        h.until("the pane to make room", lambda: abs(h.pane(block_id)["bounds"][0] - left - 80) <= 1)
+        h.shot("sidebar-resize")
+        wide = width()
+
+        # A press that does not move changes nothing, and the scrollbar
+        # beside the edge still scrolls the list.
+        x, y = edge()
+        h.click(x - 2, y)
+        first = h.state()["sidebar_tab_bounds"][0]["bounds"][1]
+        h.xdo("mousemove", str(int(x - 7)), "90")
+        time.sleep(0.4)
+        h.xdo("mousedown", "1")
+        for step in range(1, 9):
+            h.xdo("mousemove", str(int(x - 7 + step)), str(90 + 30 * step))
+            time.sleep(0.02)
+        h.xdo("mouseup", "1")
+        h.until("the scrollbar to scroll the list", lambda: h.state()["sidebar_tab_bounds"][0]["bounds"][1] < first - 50)
+        expect(width() == wide, "a click on the edge or a drag of the scrollbar changed the width")
+
+        # The width stays when the sidebar hides, and when the app starts again.
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar to hide", lambda: h.pane(block_id)["bounds"][0] < 50)
+        h.do("client.sidebar.toggle")
+        h.until("the same width after hiding", lambda: h.pane(block_id)["bounds"][0] >= 300 and width() == wide)
+        h.stop_app()
+        h.start_app()
+        h.until("the same width after a restart", lambda: width() == wide)
+        h.action("select-session", "sidebar-resize")
+        h.until("the session after a restart", lambda: any(
+            pane["block_id"] == block_id and pane["on_screen"] for pane in h.state()["panes"]))
+
+        # It has limits, and leaves half of the window to the panes.
+        drag(20 - width())
+        h.until("the narrowest sidebar", lambda: 160 <= width() < 240)
+        drag(700)
+        h.until("the widest sidebar", lambda: abs(width() - 480) <= 1)
+
+        # On the right, the edge is on the other side.
+        h.do("client.setting.interface.toolbar.layout", {"value": "right"})
+        h.until("the sidebar on the right", lambda: h.state()["sidebar_side"] == "right" and h.state()["sidebar"])
+        settled()
+        before = width()
+        drag(100)
+        h.until("the sidebar on the right to get narrower", lambda: abs(width() - before + 100) <= 1)
+    finally:
+        h.stop_app()
+        with open(path, "w") as file:
+            file.write(text)
+        h.start_app()
+        for session_id in more:
+            h.rex("session", "kill", session_id, check=False)
+
+
 def test_toolbar_height(h):
     """The toolbar is as high as other header bars, and a gtk.css that makes those shorter works on it."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
@@ -3906,6 +4004,7 @@ TESTS = [
     ("system-colors", test_system_colors),
     ("floating-style", test_floating_style),
     ("sidebar-top", test_sidebar_top),
+    ("sidebar-resize", test_sidebar_resize),
     ("toolbar-height", test_toolbar_height),
     ("activity", test_activity),
     ("remote-control", test_remote_control),

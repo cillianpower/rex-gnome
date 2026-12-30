@@ -1011,14 +1011,15 @@ mod tests {
 
     #[test]
     fn every_setting_with_a_place_in_the_file_is_in_the_dialog() {
-        // These have a control of their own: the theme and font rows, and
-        // the sidebar button.
+        // These have a control of their own: the theme and font rows, the
+        // sidebar button, and the sidebar's edge.
         let elsewhere = [
             "themes.light.palette",
             "themes.dark.palette",
             "terminal.typography.font",
             "terminal.typography.style",
             "general/show-sidebar",
+            "general/sidebar-width",
         ];
         let listed: Vec<&str> = SECTIONS
             .iter()

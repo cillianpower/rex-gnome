@@ -184,6 +184,8 @@ pub struct Settings {
     pub client_label: String,
     /// Whether the sidebar is open.
     pub show_sidebar: bool,
+    /// How wide the sidebar is, in pixels at the normal text size.
+    pub sidebar_width: f64,
     /// Whether Activity groups programs by session, not by how much they
     /// need the person.
     pub activity_by_session: bool,
@@ -302,6 +304,7 @@ impl Default for Settings {
             remote_control: false,
             client_label: String::new(),
             show_sidebar: false,
+            sidebar_width: 240.0,
             activity_by_session: false,
             tab_activity: true,
             idle_in_activity: false,
@@ -454,6 +457,9 @@ macro_rules! text {
         }
     };
 }
+
+/// How narrow and how wide the sidebar can be.
+pub const SIDEBAR_WIDTHS: (f64, f64) = (160.0, 480.0);
 
 const APPEARANCE: &str = "appearance";
 const INTERFACE: &str = "interface";
@@ -1212,6 +1218,17 @@ pub static DEFS: &[SettingDef] = &[
         open_links
     ),
     flag!("", "Show Sidebar", "", GENERAL, "show-sidebar", show_sidebar),
+    number!(
+        "",
+        "Sidebar Width",
+        "",
+        GENERAL,
+        "sidebar-width",
+        sidebar_width,
+        SIDEBAR_WIDTHS,
+        1.0,
+        0
+    ),
     flag!(
         "",
         "Group Activity by Session",
@@ -1624,6 +1641,7 @@ mod tests {
             clipboard_write: false,
             remote_control: true,
             show_sidebar: true,
+            sidebar_width: 312.0,
             activity_by_session: true,
             notifications: false,
             cursor_style: "bar".to_owned(),

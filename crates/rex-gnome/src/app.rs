@@ -22,7 +22,7 @@ use crate::layout::{FloatFrame, PaneLayout, SplitHandle, Tile};
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneAction};
 use crate::rows::{self, SidebarItem, SidebarLook, SidebarRow, TabButton, TabInfo, TabKey};
-use crate::settings::{ColorScheme, Settings};
+use crate::settings::{ColorScheme, SIDEBAR_WIDTHS, Settings};
 use crate::style;
 use crate::terminal::{Handlers, Input, Options, PaddingColor, SelectionColor, Spacing};
 use crate::theme::{self, TerminalTheme};
@@ -126,6 +126,8 @@ pub struct App {
     /// Whether the tray keeps the active tab in view. A person who scrolls
     /// the tab away stops it.
     tray_follows: Cell<bool>,
+    /// The drag of the sidebar's edge that is under way.
+    sidebar_resize: RefCell<Option<EdgeDrag>>,
     /// The rows of the sidebar, in order.
     sidebar_kept: RefCell<Vec<SidebarRow>>,
     /// The sidebar tab row being dragged, by its index.
@@ -358,8 +360,9 @@ impl App {
         split.set_sidebar(Some(&sidebar_view));
         split.set_content(Some(&content_view));
         split.set_show_sidebar(settings.show_sidebar);
-        split.set_min_sidebar_width(200.0);
-        split.set_max_sidebar_width(240.0);
+        split.set_min_sidebar_width(SIDEBAR_WIDTHS.0);
+        // However wide it is set, it leaves half of the window to the panes.
+        split.set_sidebar_width_fraction(0.5);
         center.set_visible_child_name(if settings.show_sidebar { "title" } else { "tabs" });
 
         let palette = Palette::new();
@@ -408,6 +411,7 @@ impl App {
             tab_buttons: RefCell::default(),
             revealed_tab: RefCell::default(),
             tray_follows: Cell::new(true),
+            sidebar_resize: RefCell::default(),
             sidebar_kept: RefCell::default(),
             sidebar_drag: Cell::new(None),
             sidebar_drag_start: Cell::new(None),
@@ -497,6 +501,8 @@ impl App {
                 app.queue_refresh();
             }
         ));
+
+        app.connect_sidebar_edge();
 
         // A toolbar that shows on hover comes when the pointer reaches the
         // edge of the window it is at, and goes when the pointer leaves it.
@@ -950,6 +956,7 @@ impl App {
                 self.split.set_show_sidebar(layout == "left" || layout == "right");
             }
         }
+        self.split.set_max_sidebar_width(settings.sidebar_width);
         let swipe = settings.sidebar_swipe != "off";
         self.split.set_enable_show_gesture(swipe);
         self.split.set_enable_hide_gesture(swipe);
@@ -978,6 +985,124 @@ impl App {
         };
         self.chips.set_halign(horizontal);
         self.chips.set_valign(vertical);
+    }
+
+    /// Lets the pointer drag the edge between the sidebar and the panes.
+    fn connect_sidebar_edge(self: &Rc<Self>) {
+        // The edge has no widget of its own, so the split looks at the
+        // pointer first. It takes a press at once, because the scrollbar of
+        // a long list ends at the edge and takes it too.
+        let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        drag.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |gesture, x, y| {
+                let pressed = app
+                    .sidebar_edge_side(x)
+                    .and_then(|_| app.split.pick(x, y, gtk::PickFlags::DEFAULT));
+                let (Some(pressed), Some(sidebar)) = (pressed, app.split.sidebar()) else {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let cursor = pressed.cursor();
+                // While a button is down, GTK shows the cursor of the
+                // widget it went down on, and no other.
+                pressed.set_cursor_from_name(Some("col-resize"));
+                app.sidebar_resize.replace(Some(EdgeDrag {
+                    width: f64::from(sidebar.width()),
+                    pressed,
+                    cursor,
+                }));
+            }
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, dx, _| {
+                let width = app.sidebar_resize.borrow().as_ref().map(|drag| drag.width);
+                let (Some(width), Some(outward)) = (width, app.sidebar_side()) else {
+                    return;
+                };
+                app.split
+                    .set_max_sidebar_width(app.sidebar_width_from(width + dx * outward));
+            }
+        ));
+        drag.connect_drag_end(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, _, _| {
+                let Some(drag) = app.sidebar_resize.take() else {
+                    return;
+                };
+                drag.pressed.set_cursor(drag.cursor.as_ref());
+                let width = app.split.max_sidebar_width();
+                if app.settings.borrow().sidebar_width == width {
+                    return;
+                }
+                for window in all() {
+                    window.settings.borrow_mut().sidebar_width = width;
+                    window.split.set_max_sidebar_width(width);
+                }
+                app.settings.borrow().save();
+            }
+        ));
+        self.split.add_controller(drag);
+
+        let motion = gtk::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, x, _| {
+                let over = app.sidebar_resize.borrow().is_some() || app.sidebar_edge_side(x).is_some();
+                if over != app.split.cursor().is_some() {
+                    app.split.set_cursor_from_name(over.then_some("col-resize"));
+                }
+            }
+        ));
+        self.split.add_controller(motion);
+    }
+
+    /// Which way the sidebar grows: 1 to the right, or -1 to the left.
+    fn sidebar_side(&self) -> Option<f64> {
+        let bounds = self.split.sidebar()?.compute_bounds(&self.split)?;
+        let middle = f64::from(self.split.width()) / 2.0;
+        Some(if f64::from(bounds.center().x()) < middle {
+            1.0
+        } else {
+            -1.0
+        })
+    }
+
+    /// The same, if a point of the split is on the sidebar's edge.
+    fn sidebar_edge_side(&self, x: f64) -> Option<f64> {
+        if !self.split.shows_sidebar() || self.split.is_collapsed() {
+            return None;
+        }
+        let bounds = self.split.sidebar()?.compute_bounds(&self.split)?;
+        let outward = self.sidebar_side()?;
+        let left = f64::from(bounds.x());
+        let edge = if outward > 0.0 {
+            left + f64::from(bounds.width())
+        } else {
+            left
+        };
+        let beyond = (x - edge) * outward;
+        (-EDGE_INSIDE..=EDGE_OUTSIDE).contains(&beyond).then_some(outward)
+    }
+
+    /// The width to set for the sidebar to be this wide on screen, in
+    /// pixels, as far as it can be.
+    fn sidebar_width_from(&self, pixels: f64) -> f64 {
+        let pixels = pixels.min(f64::from(self.split.width()) / 2.0);
+        let settings = gtk::prelude::WidgetExt::settings(&self.split);
+        let (least, most) = SIDEBAR_WIDTHS;
+        adw::LengthUnit::Sp
+            .from_px(pixels, Some(&settings))
+            .round()
+            .clamp(least, most)
     }
 
     /// Shows the toolbar when the settings say to, or while it is revealed.
@@ -3212,6 +3337,11 @@ impl App {
             let bounds = widget.compute_bounds(&self.window)?;
             Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
         };
+        let (offset_x, offset_y) = self.window.surface_transform();
+        state["sidebar_bounds"] = json!(self.split.sidebar().and_then(|sidebar| {
+            let [x, y, width, height] = place(&sidebar)?.map(f64::from);
+            Some([x + offset_x, y + offset_y, width, height])
+        }));
         state["pane_drop"] = json!(self.layout.drop_rect());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
@@ -3322,6 +3452,20 @@ fn send_input(host: &Rc<Host>, session_id: &str, block_id: &str, input: Input) {
 
 /// How far a tab must be dragged before it moves, in pixels.
 const TAB_DRAG_THRESHOLD: f64 = 8.0;
+
+/// How far from the sidebar's edge the pointer can take it, in pixels. It is
+/// less in the sidebar, where the list has its scrollbar.
+const EDGE_INSIDE: f64 = 3.0;
+const EDGE_OUTSIDE: f64 = 8.0;
+
+/// A drag of the sidebar's edge.
+struct EdgeDrag {
+    /// How wide the sidebar was, in pixels.
+    width: f64,
+    /// The widget under the pointer when the drag began, and its cursor.
+    pressed: gtk::Widget,
+    cursor: Option<gtk::gdk::Cursor>,
+}
 
 /// Which hosts the sidebar leaves out.
 #[derive(Clone, Debug, Default)]
