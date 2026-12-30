@@ -1367,6 +1367,8 @@ def test_floating_panes(h):
     layer = floating_layer(h, session_id)
     floated = layer["blocks"][0]["block_id"]
     h.until("the app to draw it floating", lambda: h.pane(floated)["floating"])
+    # The app knows that the pane floats a moment before it gives it a place.
+    h.until("the floating pane to get its place", lambda: h.pane(floated)["bounds"][0] > 50)
     start = layer["bounds"]
 
     # Drag it by its header, which is above the terminal.
