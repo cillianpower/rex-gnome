@@ -123,6 +123,9 @@ pub struct App {
     tab_buttons: RefCell<Vec<TabButton>>,
     /// The active tab and the number of tabs that the tray last scrolled to.
     revealed_tab: RefCell<Option<(String, usize)>>,
+    /// Whether the tray keeps the active tab in view. A person who scrolls
+    /// the tab away stops it.
+    tray_follows: Cell<bool>,
     /// The rows of the sidebar, in order.
     sidebar_kept: RefCell<Vec<SidebarRow>>,
     /// The sidebar tab row being dragged, by its index.
@@ -404,6 +407,7 @@ impl App {
             tab_drag_start: Cell::new(None),
             tab_buttons: RefCell::default(),
             revealed_tab: RefCell::default(),
+            tray_follows: Cell::new(true),
             sidebar_kept: RefCell::default(),
             sidebar_drag: Cell::new(None),
             sidebar_drag_start: Cell::new(None),
@@ -529,7 +533,14 @@ impl App {
             glib::Propagation::Proceed,
             move |_, dx, dy| {
                 let adjustment = app.tab_scroller.hadjustment();
-                adjustment.set_value(adjustment.value() + (dx + dy) * 60.0);
+                let before = adjustment.value();
+                adjustment.set_value(before + (dx + dy) * 60.0);
+                let moved = adjustment.value() - before;
+                app.tray_follows.set(
+                    app.active_tab_place().is_some_and(|(x, width)| {
+                        x - moved >= -1.0 && x - moved + width <= adjustment.page_size() + 1.0
+                    }),
+                );
                 glib::Propagation::Stop
             }
         ));
@@ -538,6 +549,17 @@ impl App {
             #[weak]
             app,
             move |_| app.reveal_active_tab()
+        ));
+        // Tabs that get wider or narrower, as with a new title, move the
+        // ones after them.
+        app.tab_scroller.hadjustment().connect_upper_notify(glib::clone!(
+            #[weak]
+            app,
+            move |_| {
+                if app.tray_follows.get() {
+                    app.reveal_active_tab();
+                }
+            }
         ));
 
         // Dragging a tab moves it among the others. The gesture sits on
@@ -2044,8 +2066,8 @@ impl App {
             tab.show(info);
         }
         self.tab_buttons.replace(kept);
-        // Only a new active tab or a new number of tabs moves the tray. A
-        // title that changes leaves it where a person scrolled it.
+        // A new active tab or a new number of tabs moves the tray, also when
+        // a person scrolled it away from the active tab.
         let active = wanted
             .iter()
             .find(|(_, info)| info.active)
@@ -2055,8 +2077,20 @@ impl App {
         }
     }
 
-    /// Scrolls the tray so that the active tab shows.
+    /// The active tab's place in the tray's view, as it was last laid out.
+    fn active_tab_place(&self) -> Option<(f64, f64)> {
+        let tabs = self.tab_buttons.borrow();
+        let active = tabs
+            .iter()
+            .find(|tab| tab.info.borrow().as_ref().is_some_and(|info| info.active))?;
+        let bounds = active.item.compute_bounds(&self.tab_scroller)?;
+        Some((f64::from(bounds.x()), f64::from(bounds.width())))
+    }
+
+    /// Scrolls the tray so that the active tab shows, and keeps it in view
+    /// until a person scrolls it away.
     fn reveal_active_tab(self: &Rc<Self>) {
+        self.tray_follows.set(true);
         let weak = Rc::downgrade(self);
         let laid_out = Cell::new(false);
         self.tabs.add_tick_callback(move |_, _| {
@@ -2065,16 +2099,13 @@ impl App {
             if !laid_out.replace(true) {
                 return glib::ControlFlow::Continue;
             }
-            if let Some(app) = weak.upgrade() {
-                let tabs = app.tab_buttons.borrow();
-                let active = tabs
-                    .iter()
-                    .find(|tab| tab.info.borrow().as_ref().is_some_and(|info| info.active));
-                if let Some(bounds) = active.and_then(|tab| tab.item.compute_bounds(&app.tab_scroller)) {
-                    let adjustment = app.tab_scroller.hadjustment();
-                    let start = adjustment.value() + f64::from(bounds.x());
-                    adjustment.clamp_page(start, start + f64::from(bounds.width()));
-                }
+            if let Some(app) = weak.upgrade()
+                && app.tray_follows.get()
+                && let Some((x, width)) = app.active_tab_place()
+            {
+                let adjustment = app.tab_scroller.hadjustment();
+                let start = adjustment.value() + x;
+                adjustment.clamp_page(start, start + width);
             }
             glib::ControlFlow::Break
         });
@@ -3166,6 +3197,13 @@ impl App {
         };
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
+        state["tabs_cut"] = json!(
+            self.tab_buttons
+                .borrow()
+                .iter()
+                .map(TabButton::is_cut)
+                .collect::<Vec<_>>()
+        );
         state["collapsed_hosts"] = json!(self.collapsed_hosts.borrow().iter().cloned().collect::<Vec<_>>());
         state["menu_checked"] = json!(
             self.open_menu

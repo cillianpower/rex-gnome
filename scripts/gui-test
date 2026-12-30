@@ -2229,8 +2229,16 @@ def test_many_tabs(h):
     size = h.xdo("getwindowgeometry", "--shell", window)
     size = dict(line.split("=") for line in size.splitlines())
     try:
+        # Titles that differ only at their end stay whole. The last tab is
+        # active, and stays in view while the tabs before it get wider.
+        for index, view in enumerate(h.inspect(session_id)["windows"]):
+            h.api("session.set_window_label",
+                  {"session_id": session_id, "window_id": view["window_id"], "label": f"server {index + 1}"})
+        h.until("the longer titles", lambda: not any(h.state()["tabs_cut"]))
+        h.until("the active tab to stay in view beside wider ones", lambda: in_view(11))
         for width in ("1000", "800"):
             h.xdo("windowsize", window, width, "640")
+            h.until("no tab to cut its short title", lambda: not any(h.state()["tabs_cut"]))
             h.until("the active tab to stay in view in a narrow window", lambda: in_view(11))
             for index in (0, 6, 11):
                 h.do("client.tab.goto", {"index": index + 1})

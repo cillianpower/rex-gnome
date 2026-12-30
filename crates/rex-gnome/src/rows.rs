@@ -374,7 +374,6 @@ impl TabButton {
         icons.add_css_class("tab-icons");
         let label = gtk::Label::new(None);
         label.set_ellipsize(pango::EllipsizeMode::End);
-        label.set_width_chars(5);
         label.set_xalign(0.0);
         let muted = gtk::Image::from_icon_name("notifications-disabled-symbolic");
         muted.add_css_class("tab-muted");
@@ -431,6 +430,10 @@ impl TabButton {
             self.show_icons(info);
         }
         self.label.set_text(&info.title);
+        // Tabs get narrower before the tray scrolls. A short title stays
+        // whole, so that "tab 10" and "tab 12" do not look the same.
+        let length = i32::try_from(info.title.chars().count()).unwrap_or(i32::MAX);
+        self.label.set_width_chars(length.clamp(5, 12));
         // Tabs that share the toolbar's width give the title what room
         // there is.
         self.item.set_hexpand(info.fill);
@@ -445,6 +448,11 @@ impl TabButton {
         // libadwaita's name for a header bar button with a background. GTK
         // styles that clear the others keep this one.
         set_class(&self.button, "raised", info.active);
+    }
+
+    /// Whether the tab is too narrow for its title.
+    pub fn is_cut(&self) -> bool {
+        self.label.layout().is_ellipsized()
     }
 
     /// The space between the title and the icon of the close button. Less
