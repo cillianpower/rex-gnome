@@ -2210,6 +2210,47 @@ def test_closing_tabs(h):
         h.rex("session", "kill", other, check=False)
 
 
+def test_many_tabs(h):
+    """The active tab is in view when the tabs don't fit, and a long session name leaves them room."""
+    session_id, _ = h.fresh_session("a session with a name that is far too long for the toolbar")
+    for count in range(2, 13):
+        h.do("client.tab.new")
+        h.until(f"{count} tabs", lambda: len(h.state()["tab_bounds"]) == count)
+
+    def in_view(index):
+        state = h.state()
+        x, _, width, _ = state["tab_bounds"][index]
+        start, room = state["toolbar"]["tabs"]
+        return x >= start - 1 and x + width <= start + room + 1
+
+    window = h.xdo("search", "--onlyvisible", "--name", "Rex").split()[0]
+    size = h.xdo("getwindowgeometry", "--shell", window)
+    size = dict(line.split("=") for line in size.splitlines())
+    try:
+        for width in ("1000", "800"):
+            h.xdo("windowsize", window, width, "640")
+            h.until("the active tab to stay in view in a narrow window", lambda: in_view(11))
+            for index in (0, 6, 11):
+                h.do("client.tab.goto", {"index": index + 1})
+                h.until(f"tab {index + 1} to come into view at {width}",
+                        lambda: h.tabs(session_id)[1] == index and in_view(index))
+        h.shot("many-tabs")
+        # A title that changes leaves the tray where it was scrolled.
+        h.do("client.tab.goto", {"index": 1})
+        h.until("the first tab", lambda: in_view(0))
+        start, room = h.state()["toolbar"]["tabs"]
+        x, y, width, height = h.state()["tab_bounds"][0]
+        h.xdo("mousemove", str(int(start + 20)), str(int(y + height / 2)))
+        h.xdo("click", "--repeat", "8", "5")
+        h.until("the wheel to scroll the tabs", lambda: not in_view(0))
+        window_id = h.inspect(session_id)["windows"][0]["window_id"]
+        h.api("session.set_window_label", {"session_id": session_id, "window_id": window_id, "label": "renamed tab"})
+        time.sleep(0.5)
+        expect(not in_view(0), "a new title scrolled the tabs back")
+    finally:
+        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
+
+
 def test_tab_close_room(h):
     """The close button of a tab stays clear of the title, also when a gtk.css changes the padding of buttons."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
@@ -3712,6 +3753,7 @@ TESTS = [
     ("menus-and-sidebar", test_menus_and_sidebar),
     ("tab-menu", test_tab_menu),
     ("closing-tabs", test_closing_tabs),
+    ("many-tabs", test_many_tabs),
     ("tab-close-room", test_tab_close_room),
     ("sidebar-folds", test_sidebar_folds),
     ("confirm-before-closing", test_confirm_before_closing),

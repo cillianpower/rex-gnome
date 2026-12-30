@@ -121,6 +121,8 @@ pub struct App {
     tab_drag_start: Cell<Option<usize>>,
     /// The tabs of the toolbar, in order.
     tab_buttons: RefCell<Vec<TabButton>>,
+    /// The active tab and the number of tabs that the tray last scrolled to.
+    revealed_tab: RefCell<Option<(String, usize)>>,
     /// The rows of the sidebar, in order.
     sidebar_kept: RefCell<Vec<SidebarRow>>,
     /// The sidebar tab row being dragged, by its index.
@@ -263,6 +265,11 @@ impl App {
         // One line, so that the toolbar can be as short as other header bars.
         let session_text = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_text.set_valign(gtk::Align::Center);
+        // Long names are cut, because the tabs need the room.
+        for label in [&session_label, &host_label] {
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            label.set_max_width_chars(24);
+        }
         session_label.set_valign(gtk::Align::Baseline);
         host_label.set_valign(gtk::Align::Baseline);
         session_text.append(&session_label);
@@ -285,6 +292,9 @@ impl App {
         let tab_scroller = gtk::ScrolledWindow::new();
         tab_scroller.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
         tab_scroller.set_hexpand(true);
+        // Else the header bar keeps the tray in its middle, with no use for
+        // the room beside it.
+        tab_scroller.set_propagate_natural_width(true);
         tab_scroller.set_child(Some(&tabs));
         let title = gtk::Label::new(None);
         title.add_css_class("heading");
@@ -392,6 +402,7 @@ impl App {
             tab_drag: Cell::new(None),
             tab_drag_start: Cell::new(None),
             tab_buttons: RefCell::default(),
+            revealed_tab: RefCell::default(),
             sidebar_kept: RefCell::default(),
             sidebar_drag: Cell::new(None),
             sidebar_drag_start: Cell::new(None),
@@ -522,6 +533,11 @@ impl App {
             }
         ));
         app.tab_scroller.add_controller(tab_scroll);
+        app.tab_scroller.hadjustment().connect_page_size_notify(glib::clone!(
+            #[weak]
+            app,
+            move |_| app.reveal_active_tab()
+        ));
 
         // Dragging a tab moves it among the others. The gesture sits on
         // the tray, ahead of the tabs and the header bar's window handle.
@@ -2027,6 +2043,40 @@ impl App {
             tab.show(info);
         }
         self.tab_buttons.replace(kept);
+        // Only a new active tab or a new number of tabs moves the tray. A
+        // title that changes leaves it where a person scrolled it.
+        let active = wanted
+            .iter()
+            .find(|(_, info)| info.active)
+            .map(|(key, _)| (key.window_id.clone(), wanted.len()));
+        if self.revealed_tab.replace(active.clone()) != active {
+            self.reveal_active_tab();
+        }
+    }
+
+    /// Scrolls the tray so that the active tab shows.
+    fn reveal_active_tab(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let laid_out = Cell::new(false);
+        self.tabs.add_tick_callback(move |_, _| {
+            // The first call comes before the frame's layout, so a new tab
+            // has no place yet.
+            if !laid_out.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(app) = weak.upgrade() {
+                let tabs = app.tab_buttons.borrow();
+                let active = tabs
+                    .iter()
+                    .find(|tab| tab.info.borrow().as_ref().is_some_and(|info| info.active));
+                if let Some(bounds) = active.and_then(|tab| tab.item.compute_bounds(&app.tab_scroller)) {
+                    let adjustment = app.tab_scroller.hadjustment();
+                    let start = adjustment.value() + f64::from(bounds.x());
+                    adjustment.clamp_page(start, start + f64::from(bounds.width()));
+                }
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Makes a tab of the toolbar, and says what clicks on it do.
@@ -3061,6 +3111,9 @@ impl App {
                 "shown": self.content_view.reveals_top_bars(),
                 "bounds": self.header.compute_bounds(&self.window).map(|bounds| {
                     [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+                }),
+                "tabs": self.tab_scroller.compute_bounds(&self.window).map(|bounds| {
+                    [bounds.x() + self.window.surface_transform().0 as f32, bounds.width()]
                 }),
             },
             // Where the window's content starts on its surface, which is
