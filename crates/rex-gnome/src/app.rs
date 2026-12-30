@@ -3159,6 +3159,11 @@ impl App {
             .map(|toast| toast.title().map(String::from).unwrap_or_default())
             .collect();
         state["tab_close_gaps"] = json!(self.tab_close_gaps());
+        let place = |widget: &gtk::Widget| {
+            let bounds = widget.compute_bounds(&self.window)?;
+            Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
+        };
+        state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
         state["collapsed_hosts"] = json!(self.collapsed_hosts.borrow().iter().cloned().collect::<Vec<_>>());
         state["menu_checked"] = json!(
             self.open_menu

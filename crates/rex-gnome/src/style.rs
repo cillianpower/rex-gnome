@@ -130,12 +130,20 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
     }
 }
 
+/// A color of the system without its transparency, for what lies over a
+/// terminal. A user's `gtk.css` can make the windows translucent. The
+/// desktop can blur what is behind a window, but not what is inside it.
+fn solid(color: &str) -> String {
+    format!("rgb(from {color} r g b / 1)")
+}
+
 /// The colors of libadwaita, by the names that it documents for apps. GTK
 /// looks them up when it draws, so they follow the desktop's accent color,
 /// high contrast, and the user's own `gtk.css`.
 fn system_tokens() -> Tokens {
     let text = |percent: &str| format!("color-mix(in srgb, currentColor {percent}, transparent)");
     let color = |name: &str| format!("var(--{name})");
+    let cover = |name: &str| solid(&color(name));
     Tokens {
         canvas: color("window-bg-color"),
         sidebar: color("sidebar-bg-color"),
@@ -149,13 +157,13 @@ fn system_tokens() -> Tokens {
         pane: color("view-bg-color"),
         pane_border: color("border-color"),
         pane_border_focused: text("30%"),
-        raised: color("popover-bg-color"),
+        raised: cover("popover-bg-color"),
         stroke: color("border-color"),
         control: text("7%"),
         highlight: color("accent-bg-color"),
         highlight_text: color("accent-fg-color"),
-        chip: color("popover-bg-color"),
-        header_over: color("popover-bg-color"),
+        chip: cover("popover-bg-color"),
+        header_over: cover("popover-bg-color"),
         accent: color("accent-color"),
         success: color("success-color"),
         warning: color("warning-color"),
@@ -239,6 +247,12 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
             tokens.canvas
         ),
     };
+    // A floating pane lies over the terminals of other panes.
+    let (floating, floating_inactive) = if look.system_colors {
+        (solid(&tokens.pane), solid(&inactive_surface))
+    } else {
+        (tokens.pane.clone(), inactive_surface.clone())
+    };
     let active_border = match &look.active_border {
         Some((color, opacity)) => {
             let theme_color = |color: Rgb| rgba(color, *opacity);
@@ -289,6 +303,8 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
         ("@cyan@", &tokens.cyan),
         ("@inactive_opacity@", &opacity),
         ("@inactive_surface@", &inactive_surface),
+        ("@floating@", &floating),
+        ("@floating_inactive@", &floating_inactive),
         ("@active_border@", &active_border),
         ("@active_border_width@", &border_width),
         ("@border_transition@", &border_transition),
@@ -380,6 +396,10 @@ mod tests {
         assert!(!system.contains('@') && !system.contains('#'));
         assert!(system.contains("background-color: var(--window-bg-color)"));
         assert!(system.contains("color-mix(in srgb, var(--view-bg-color) 50%, var(--window-bg-color))"));
+        // What lies over a terminal hides the text there.
+        assert!(system.contains("background-color: rgb(from var(--popover-bg-color) r g b / 1)"));
+        assert!(system.contains("background-color: rgb(from var(--view-bg-color) r g b / 1)"));
+        assert!(!system.contains("background-color: var(--popover-bg-color)"));
         // The theme and its tint make no difference.
         let untinted = Look { tint: false, ..look };
         assert_eq!(system, css(&theme::default_for(true), &untinted));
