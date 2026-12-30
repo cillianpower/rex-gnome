@@ -145,6 +145,7 @@ impl Palette {
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("palette");
+        card.add_css_class("floating");
         card.set_halign(gtk::Align::Center);
         card.set_valign(gtk::Align::Start);
         card.set_margin_top(48);

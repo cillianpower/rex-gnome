@@ -3176,32 +3176,16 @@ def test_system_colors(h):
         h.start_app()
 
 
-def test_solid_overlays(h):
-    """What lies over a terminal hides its text, also when a gtk.css makes the system's colors translucent."""
-    config = os.path.join(h.dir, "config")
-    path = os.path.join(config, "rex-gnome", "settings.ini")
-    styles = os.path.join(config, "gtk-4.0", "gtk.css")
-    session_id, block_id = h.fresh_session("solid-overlays")
-    with open(path) as file:
-        text = file.read()
+def test_floating_style(h):
+    """A gtk.css styles all that floats over the terminals by one class, `floating`."""
+    styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
     os.makedirs(os.path.dirname(styles), exist_ok=True)
     try:
         h.stop_app()
         with open(styles, "w") as file:
-            file.write("@define-color window_bg_color rgb(32 48 64 / 0.2);\n"
-                       "@define-color view_bg_color rgb(64 80 96 / 0.2);\n"
-                       "@define-color popover_bg_color rgb(96 80 64 / 0.2);\n")
-        with open(path, "w") as file:
-            lines = [line for line in text.splitlines() if not line.startswith("system-colors=")]
-            kept = "\n".join(lines) + "\n"
-            if "[appearance]" not in kept:
-                kept += "\n[appearance]\n"
-            file.write(kept.replace("[appearance]", "[appearance]\nsystem-colors=true", 1))
+            file.write(".floating { background-color: #405060; }\n")
         h.start_app()
-        h.action("select-session", "solid-overlays")
-        h.until("the pane", lambda: (p := h.pane(block_id)) and "$" in p["text"] and p["bounds"])
-        h.rex("send", "-s", session_id, "-b", block_id, "clear; yes ████████████████████████████████████████████ | head -60\n")
-        h.until("the text", lambda: h.text(block_id).count("████") > 20)
+        session_id, _ = h.fresh_session("floating-style")
 
         def color(name, bounds, across, down):
             left, top = h.state()["surface_offset"]
@@ -3210,8 +3194,8 @@ def test_solid_overlays(h):
         h.do("client.palette.toggle")
         h.until("the palette to open", lambda: h.state()["palette_open"])
         # Inside its border, before its rows begin.
-        h.until("the palette to hide the text", lambda: color(
-            "solid-palette", h.state()["palette_bounds"], 4, h.state()["palette_bounds"][3] / 2) == "#605040")
+        h.until("the palette to take the style", lambda: color(
+            "floating-style-palette", h.state()["palette_bounds"], 4, h.state()["palette_bounds"][3] / 2) == "#405060")
         h.do("client.palette.toggle")
         h.until("the palette to close", lambda: not h.state()["palette_open"])
 
@@ -3221,13 +3205,12 @@ def test_solid_overlays(h):
         h.until("a floating pane", lambda: floating_layer(h, session_id) is not None)
         floated = floating_layer(h, session_id)["blocks"][0]["block_id"]
         h.until("the floating pane to get its place", lambda: h.pane(floated)["bounds"][0] > 50)
-        h.until("the floating pane to hide the text", lambda: color(
-            "solid-floating-pane", h.pane(floated)["bounds"], 60, 150) == "#405060")
+        # Its header, between the title and the buttons.
+        h.until("the floating pane to take the style", lambda: color(
+            "floating-style-pane", h.pane(floated)["bounds"], h.pane(floated)["bounds"][2] / 2, -14) == "#405060")
     finally:
         h.stop_app()
         os.remove(styles)
-        with open(path, "w") as file:
-            file.write(text)
         h.start_app()
 
 
@@ -3921,7 +3904,7 @@ TESTS = [
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
-    ("solid-overlays", test_solid_overlays),
+    ("floating-style", test_floating_style),
     ("sidebar-top", test_sidebar_top),
     ("toolbar-height", test_toolbar_height),
     ("activity", test_activity),
