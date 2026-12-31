@@ -65,6 +65,42 @@ type ResizeHandler = Rc<dyn Fn(&SplitHandle, f64)>;
 type BoundsHandler = Rc<dyn Fn(&str, Rect)>;
 type PressHandler = Rc<dyn Fn(&str)>;
 type DropHandler = Rc<dyn Fn(&str, &str, Placement)>;
+type OutsideHandler = Rc<dyn Fn(&str, Outside)>;
+
+/// What a dragged pane does outside the layout, where tabs can take it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outside {
+    /// It is over this point, in the layout's pixels.
+    At(f64, f64),
+    /// It came back, or the drag was canceled.
+    Back,
+    /// It was dropped where it was last.
+    Drop,
+}
+
+/// What the keys that are held make of a drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    /// Only a header drags.
+    Nothing,
+    /// Ctrl+Alt picks up a pane from anywhere on it.
+    Pane,
+    /// Ctrl+Alt+Shift moves a floating pane from anywhere on it.
+    Float,
+}
+
+impl Hold {
+    /// Super is left to the desktop, which often moves windows with it.
+    fn of(state: gdk::ModifierType) -> Self {
+        let keys = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK;
+        let all = keys | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::SUPER_MASK;
+        match state & all {
+            held if held == keys => Self::Pane,
+            held if held == keys | gdk::ModifierType::SHIFT_MASK => Self::Float,
+            _ => Self::Nothing,
+        }
+    }
+}
 
 /// How tall a pane's header is, the part of a floating pane that moves it.
 const HEADER_HEIGHT: f64 = 36.0;
@@ -77,11 +113,13 @@ const MOVE_THRESHOLD: f64 = 4.0;
 /// In the middle, the two swap.
 const EDGE_SHARE: f64 = 0.25;
 
-/// A pane of the layout, which the pointer can drag by its header.
+/// A pane that the pointer can drag to another place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
     pub block_id: String,
     pub rect: Rect,
+    /// The floating layer that it is in, if it is in one.
+    pub layer_id: Option<String>,
 }
 
 /// Where a dragged pane goes, next to the pane that it is dropped on.
@@ -94,8 +132,9 @@ pub enum Placement {
 }
 
 impl Placement {
-    /// What a drop at a point does to a pane with this rectangle.
-    fn at(rect: Rect, x: f64, y: f64) -> Self {
+    /// What a drop at a point does to a pane with this rectangle. A pane from
+    /// elsewhere can't swap, so it goes beside at the nearest edge.
+    fn at(rect: Rect, x: f64, y: f64, can_swap: bool) -> Self {
         let across = (x - rect[0]) / rect[2];
         let down = (y - rect[1]) / rect[3];
         let beside = |vertical, before| Self::Beside { vertical, before };
@@ -107,7 +146,7 @@ impl Placement {
         ];
         edges
             .into_iter()
-            .filter(|(distance, _)| *distance < EDGE_SHARE)
+            .filter(|(distance, _)| !can_swap || *distance < EDGE_SHARE)
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
             .map_or(Self::Swap, |(_, placement)| placement)
     }
@@ -126,11 +165,15 @@ impl Placement {
 #[derive(Clone, Debug)]
 pub struct PaneDrag {
     block_id: String,
+    /// The floating layer that the pane is in, if it is in one.
+    layer_id: Option<String>,
     pane: gtk::Widget,
     /// Whether the pointer has moved far enough to count as a drag.
     moving: bool,
     /// The pane under the pointer, and what a drop there does.
     target: Option<(Tile, Placement)>,
+    /// Whether the pointer is outside the layout.
+    outside: bool,
 }
 
 /// The smallest a floating layer gets, in fractions of the layout's size.
@@ -242,6 +285,8 @@ pub struct FloatDrag {
     rect: Rect,
     /// Whether the pointer has moved far enough to count as a drag.
     moving: bool,
+    /// The pane that the layer's pane goes beside if it is dropped now.
+    target: Option<(Tile, Placement)>,
 }
 
 mod imp {
@@ -271,6 +316,7 @@ mod imp {
         pub pane_drag: RefCell<Option<PaneDrag>>,
         pub pane_gesture: gtk::GestureDrag,
         pub on_drop: RefCell<Option<DropHandler>>,
+        pub on_outside: RefCell<Option<OutsideHandler>>,
         /// Shows where the dragged pane goes, over the panes.
         pub drop_mark: gtk::Box,
     }
@@ -302,7 +348,7 @@ mod imp {
                 self,
                 move |gesture, x, y| {
                     // A floating layer is in front of the borders beneath it.
-                    if this.float_at(x, y).is_some() {
+                    if this.float_at(x, y, None).is_some() {
                         gesture.set_state(gtk::EventSequenceState::Denied);
                         return;
                     }
@@ -363,7 +409,8 @@ mod imp {
                 #[weak(rename_to = this)]
                 self,
                 move |gesture, x, y| {
-                    let Some((frame, grip)) = this.float_at(x, y) else {
+                    let hold = Hold::of(gesture.current_event_state());
+                    let Some((frame, grip)) = this.float_at(x, y, None).filter(|_| hold != Hold::Pane) else {
                         gesture.set_state(gtk::EventSequenceState::Denied);
                         return;
                     };
@@ -371,13 +418,16 @@ mod imp {
                     if let Some(on_press) = on_press {
                         on_press(&frame.layer_id);
                     }
-                    let Some(grip) = grip else {
+                    let anywhere = hold == Hold::Float;
+                    let Some(grip) = grip.or(anywhere.then_some(FloatGrip::Move)) else {
                         // A press inside the layer belongs to the pane.
                         gesture.set_state(gtk::EventSequenceState::Denied);
                         return;
                     };
                     let resizing = matches!(grip, FloatGrip::Resize { .. });
-                    if resizing {
+                    // The program in the pane must not see a press that moves
+                    // the pane.
+                    if resizing || anywhere {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
                     }
                     this.float_drag.replace(Some(FloatDrag {
@@ -386,6 +436,7 @@ mod imp {
                         start: frame.rect,
                         rect: frame.rect,
                         moving: resizing,
+                        target: None,
                     }));
                 }
             ));
@@ -397,6 +448,10 @@ mod imp {
                     let (width, height) = (f64::from(widget.width()), f64::from(widget.height()));
                     if width <= 0.0 || height <= 0.0 {
                         return;
+                    }
+                    if let Some((x, y)) = gesture.start_point() {
+                        let docks = Hold::of(gesture.current_event_state()) == Hold::Pane;
+                        this.aim_float(docks.then_some((x + dx, y + dy)));
                     }
                     let update = {
                         let mut drag = this.float_drag.borrow_mut();
@@ -428,8 +483,20 @@ mod imp {
                 #[weak(rename_to = this)]
                 self,
                 move |_, _, _| {
-                    this.float_drag.replace(None);
+                    let block_id = this.dragged_float_pane();
+                    let target = this.float_drag.take().and_then(|drag| drag.target);
+                    this.drop_mark.set_visible(false);
+                    let on_drop = this.on_drop.borrow().clone();
+                    if let (Some(block_id), Some((tile, placement)), Some(on_drop)) = (block_id, target, on_drop) {
+                        on_drop(&block_id, &tile.block_id, placement);
+                    }
                 }
+            ));
+            // A canceled gesture also ends, and must not dock the pane.
+            float_drag.connect_cancel(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_, _| this.aim_float(None)
             ));
             widget.add_controller(float_drag);
 
@@ -444,18 +511,23 @@ mod imp {
             pane_drag.connect_drag_begin(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |gesture, x, y| match this.header_at(x, y) {
-                    Some((block_id, pane)) => {
-                        this.pane_drag.replace(Some(PaneDrag {
-                            block_id,
-                            pane,
-                            moving: false,
-                            target: None,
-                        }));
-                    }
-                    None => {
+                move |gesture, x, y| {
+                    let hold = Hold::of(gesture.current_event_state());
+                    let Some((tile, pane)) = this.pane_to_drag(x, y, hold) else {
                         gesture.set_state(gtk::EventSequenceState::Denied);
+                        return;
+                    };
+                    if hold == Hold::Pane {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
                     }
+                    this.pane_drag.replace(Some(PaneDrag {
+                        block_id: tile.block_id,
+                        layer_id: tile.layer_id,
+                        pane,
+                        moving: false,
+                        target: None,
+                        outside: false,
+                    }));
                 }
             ));
             pane_drag.connect_drag_update(glib::clone!(
@@ -472,7 +544,11 @@ mod imp {
                 #[weak(rename_to = this)]
                 self,
                 move |_, _| {
-                    this.end_pane_drag();
+                    if let Some(drag) = this.end_pane_drag()
+                        && drag.outside
+                    {
+                        this.tell_outside(&drag.block_id, Outside::Back);
+                    }
                 }
             ));
             pane_drag.connect_drag_end(glib::clone!(
@@ -482,6 +558,10 @@ mod imp {
                     let Some(drag) = this.end_pane_drag() else {
                         return;
                     };
+                    if drag.outside {
+                        this.tell_outside(&drag.block_id, Outside::Drop);
+                        return;
+                    }
                     let on_drop = this.on_drop.borrow().clone();
                     if let (Some((tile, placement)), Some(on_drop)) = (drag.target, on_drop) {
                         on_drop(&drag.block_id, &tile.block_id, placement);
@@ -495,9 +575,12 @@ mod imp {
             motion.connect_motion(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |_, x, y| {
-                    let cursor = match this.float_at(x, y) {
+                move |controller, x, y| {
+                    let hold = Hold::of(controller.current_event_state());
+                    let float = this.float_at(x, y, None);
+                    let cursor = match float {
                         _ if this.is_dragging_pane() => Some("grabbing"),
+                        Some((_, None)) if hold != Hold::Nothing => Some("grab"),
                         Some((
                             _,
                             Some(FloatGrip::Resize {
@@ -512,7 +595,7 @@ mod imp {
                         None => this
                             .handle_at(x, y)
                             .map(|handle| if handle.vertical { "row-resize" } else { "col-resize" })
-                            .or_else(|| this.header_at(x, y).map(|_| "grab")),
+                            .or_else(|| this.pane_to_drag(x, y, hold).map(|_| "grab")),
                     };
                     this.obj()
                         .set_cursor(cursor.and_then(|name| gdk::Cursor::from_name(name, None)).as_ref());
@@ -534,12 +617,16 @@ mod imp {
             self.pane_drag.borrow().as_ref().is_some_and(|drag| drag.moving)
         }
 
-        /// The pane whose header is under a point, in pixels, if it can move
-        /// to another place.
-        fn header_at(&self, x: f64, y: f64) -> Option<(String, gtk::Widget)> {
-            if self.tiles.borrow().len() < 2 || self.float_at(x, y).is_some() || self.handle_at(x, y).is_some() {
-                return None;
-            }
+        /// The pane that a drag from a point, in pixels, picks up.
+        fn pane_to_drag(&self, x: f64, y: f64, hold: Hold) -> Option<(Tile, gtk::Widget)> {
+            let tile = match self.float_at(x, y, None) {
+                Some((_, Some(FloatGrip::Resize { .. }))) => return None,
+                // Its header moves it, unless the keys say to pick it up.
+                Some((frame, _)) if hold == Hold::Pane => self.tile_in(Some(&frame.layer_id), x, y)?,
+                Some(_) => return None,
+                None if self.handle_at(x, y).is_some() => return None,
+                None => self.tile_in(None, x, y)?,
+            };
             let layout = self.obj();
             let mut widget = layout.pick(x, y, gtk::PickFlags::DEFAULT)?;
             let mut in_header = false;
@@ -551,16 +638,72 @@ mod imp {
                 }
                 widget = parent;
             }
-            let tile = self.tile_at(x, y).filter(|_| in_header)?;
-            Some((tile.block_id, widget))
+            (in_header || hold == Hold::Pane).then_some((tile, widget))
         }
 
-        /// The pane of the layout under a point, in pixels.
-        fn tile_at(&self, x: f64, y: f64) -> Option<Tile> {
+        /// The pane under a point, in pixels, of a floating layer, or of the
+        /// layout behind them.
+        fn tile_in(&self, layer_id: Option<&str>, x: f64, y: f64) -> Option<Tile> {
             let layout = self.obj();
             let (x, y) = (x / f64::from(layout.width()), y / f64::from(layout.height()));
             let tiles = self.tiles.borrow();
-            tiles.iter().find(|tile| contains(tile.rect, x, y)).cloned()
+            tiles
+                .iter()
+                .find(|tile| tile.layer_id.as_deref() == layer_id && contains(tile.rect, x, y))
+                .cloned()
+        }
+
+        /// Where a dragged pane goes if it is dropped at a point, in pixels.
+        /// `from` is the floating layer that it comes from.
+        fn target_at(&self, block_id: &str, from: Option<&str>, x: f64, y: f64) -> Option<(Tile, Placement)> {
+            // A floating layer hides what is behind it. The pane's own layer
+            // moves away.
+            if self.float_at(x, y, from).is_some() {
+                return None;
+            }
+            let layout = self.obj();
+            let (width, height) = (f64::from(layout.width()), f64::from(layout.height()));
+            let tile = self.tile_in(None, x, y).filter(|tile| tile.block_id != block_id)?;
+            let is_here = |other: &Tile| other.layer_id.is_none() && other.block_id == block_id;
+            let can_swap = self.tiles.borrow().iter().any(is_here);
+            let placement = Placement::at(tile.rect, x / width, y / height, can_swap);
+            Some((tile, placement))
+        }
+
+        fn tell_outside(&self, block_id: &str, what: Outside) {
+            let on_outside = self.on_outside.borrow().clone();
+            if let Some(on_outside) = on_outside {
+                on_outside(block_id, what);
+            }
+        }
+
+        /// The pane of the floating layer that is being dragged, if the layer
+        /// has only one.
+        fn dragged_float_pane(&self) -> Option<String> {
+            let layer_id = self.float_drag.borrow().as_ref()?.layer_id.clone();
+            let tiles = self.tiles.borrow();
+            let mut panes = tiles.iter().filter(|tile| tile.layer_id.as_ref() == Some(&layer_id));
+            let first = panes.next()?;
+            panes.next().is_none().then(|| first.block_id.clone())
+        }
+
+        /// Shows where the dragged floating pane docks if it is dropped at a
+        /// point, in pixels, or that it docks nowhere.
+        fn aim_float(&self, point: Option<(f64, f64)>) {
+            let block_id = self.dragged_float_pane();
+            let mut drag = self.float_drag.borrow_mut();
+            let Some(drag) = drag.as_mut() else {
+                return;
+            };
+            let target = point
+                .filter(|_| drag.moving && drag.grip == FloatGrip::Move)
+                .zip(block_id)
+                .and_then(|((x, y), block_id)| self.target_at(&block_id, Some(&drag.layer_id), x, y));
+            if target != drag.target {
+                self.drop_mark.set_visible(target.is_some());
+                drag.target = target;
+                self.obj().queue_allocate();
+            }
         }
 
         /// Follows the pointer with the pane that it drags.
@@ -569,30 +712,33 @@ mod imp {
             let layout = self.obj();
             let (width, height) = (f64::from(layout.width()), f64::from(layout.height()));
             let mut drag = self.pane_drag.borrow_mut();
-            let Some(drag) = drag.as_mut() else {
+            let Some(this) = drag.as_mut() else {
                 return;
             };
-            if !drag.moving {
+            if !this.moving {
                 if moved.0.hypot(moved.1) < MOVE_THRESHOLD {
                     return;
                 }
-                drag.moving = true;
+                this.moving = true;
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                drag.pane.add_css_class("dragging");
+                this.pane.add_css_class("dragging");
                 layout.set_cursor_from_name(Some("grabbing"));
             }
-            // A floating layer hides what is behind it.
-            let target = self
-                .tile_at(x, y)
-                .filter(|tile| tile.block_id != drag.block_id && self.float_at(x, y).is_none())
-                .map(|tile| {
-                    let placement = Placement::at(tile.rect, x / width, y / height);
-                    (tile, placement)
-                });
-            if target != drag.target {
+            let target = self.target_at(&this.block_id, this.layer_id.as_deref(), x, y);
+            if target != this.target {
                 self.drop_mark.set_visible(target.is_some());
-                drag.target = target;
+                this.target = target;
                 layout.queue_allocate();
+            }
+            let outside = !contains([0.0, 0.0, width, height], x, y);
+            let was_outside = std::mem::replace(&mut this.outside, outside);
+            let block_id = this.block_id.clone();
+            // The handler can change what the layout shows.
+            std::mem::drop(drag);
+            if outside {
+                self.tell_outside(&block_id, Outside::At(x, y));
+            } else if was_outside {
+                self.tell_outside(&block_id, Outside::Back);
             }
         }
 
@@ -609,14 +755,16 @@ mod imp {
 
         /// Where the dragged pane goes if it is dropped now.
         pub fn drop_rect(&self) -> Option<Rect> {
-            let drag = self.pane_drag.borrow();
-            let (tile, placement) = drag.as_ref()?.target.as_ref()?;
+            let (pane, float) = (self.pane_drag.borrow(), self.float_drag.borrow());
+            let target = pane.as_ref().and_then(|drag| drag.target.as_ref());
+            let (tile, placement) = target.or(float.as_ref().and_then(|drag| drag.target.as_ref()))?;
             Some(placement.part_of(tile.rect))
         }
 
         /// The front floating layer under a point, in pixels, and what a
         /// drag from there does to it: nothing, for the inside of a pane.
-        fn float_at(&self, x: f64, y: f64) -> Option<(FloatFrame, Option<FloatGrip>)> {
+        /// `except` is a layer to look through.
+        fn float_at(&self, x: f64, y: f64, except: Option<&str>) -> Option<(FloatFrame, Option<FloatGrip>)> {
             let widget = self.obj();
             let (width, height) = (f64::from(widget.width()), f64::from(widget.height()));
             if width <= 0.0 || height <= 0.0 {
@@ -625,6 +773,9 @@ mod imp {
             let gap = self.gap.get();
             let floats = self.floats.borrow();
             let frame = floats.iter().rev().find(|frame| {
+                if Some(frame.layer_id.as_str()) == except {
+                    return false;
+                }
                 let [fx, fy, fw, fh] = frame.rect;
                 contains(
                     [
@@ -1050,18 +1201,33 @@ impl PaneLayout {
         self.imp().on_layer_press.replace(Some(Rc::new(on_press)));
     }
 
-    /// Sets the panes of the layout that the pointer can drag to another
-    /// place. A drag of a pane that is gone ends.
-    pub fn set_tiles(&self, tiles: Vec<Tile>) {
+    /// Sets the panes that the pointer can drag to another place. `alive` are
+    /// the panes of all tabs: a drag goes on when the tab changes, and ends
+    /// when its pane is gone.
+    pub fn set_tiles(&self, tiles: Vec<Tile>, alive: &[&str]) {
         let imp = self.imp();
-        let gone = |block_id: &str| !tiles.iter().any(|tile| tile.block_id == block_id);
-        let stale = imp.pane_drag.borrow().as_ref().is_some_and(|drag| {
-            gone(&drag.block_id) || drag.target.as_ref().is_some_and(|(tile, _)| !tiles.contains(tile))
+        let (gone, moved) = imp.pane_drag.borrow().as_ref().map_or((false, false), |drag| {
+            (
+                !alive.contains(&drag.block_id.as_str()),
+                drag.target.as_ref().is_some_and(|(tile, _)| !tiles.contains(tile)),
+            )
         });
         imp.tiles.replace(tiles);
-        if stale {
+        if gone {
             self.cancel_pane_drag();
+        } else if moved {
+            // A drop must not go where nothing shows it. The next move of the
+            // pointer finds the place again.
+            if let Some(drag) = imp.pane_drag.borrow_mut().as_mut() {
+                drag.target = None;
+            }
+            imp.drop_mark.set_visible(false);
         }
+    }
+
+    /// Sets what happens to a dragged pane outside the layout.
+    pub fn connect_pane_outside(&self, on_outside: impl Fn(&str, Outside) + 'static) {
+        self.imp().on_outside.replace(Some(Rc::new(on_outside)));
     }
 
     /// Sets what happens when a pane is dropped on another: the dragged
@@ -1164,13 +1330,13 @@ mod tests {
     fn drops_a_pane_beside_another_or_swaps_them() {
         let rect = [0.5, 0.0, 0.5, 1.0];
         let beside = |vertical, before| Placement::Beside { vertical, before };
-        assert_eq!(Placement::at(rect, 0.75, 0.5), Placement::Swap);
-        assert_eq!(Placement::at(rect, 0.55, 0.5), beside(false, true));
-        assert_eq!(Placement::at(rect, 0.95, 0.5), beside(false, false));
-        assert_eq!(Placement::at(rect, 0.75, 0.1), beside(true, true));
-        assert_eq!(Placement::at(rect, 0.75, 0.9), beside(true, false));
+        assert_eq!(Placement::at(rect, 0.75, 0.5, true), Placement::Swap);
+        assert_eq!(Placement::at(rect, 0.55, 0.5, true), beside(false, true));
+        assert_eq!(Placement::at(rect, 0.95, 0.5, true), beside(false, false));
+        assert_eq!(Placement::at(rect, 0.75, 0.1, true), beside(true, true));
+        assert_eq!(Placement::at(rect, 0.75, 0.9, true), beside(true, false));
         // In a corner, the nearer edge wins.
-        assert_eq!(Placement::at(rect, 0.52, 0.1), beside(false, true));
+        assert_eq!(Placement::at(rect, 0.52, 0.1, true), beside(false, true));
         assert_eq!(Placement::Swap.part_of(rect), rect);
         assert_eq!(beside(false, false).part_of(rect), [0.75, 0.0, 0.25, 1.0]);
         assert_eq!(beside(true, true).part_of(rect), [0.5, 0.0, 0.5, 0.5]);

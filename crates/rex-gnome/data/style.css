@@ -266,6 +266,33 @@ rex-pane-layout.compact .pane:not(.floating) {
   opacity: 0.6;
 }
 
+/* Where a dragged pane goes on the tabs: into one, or between two. */
+
+.tab-item.drop-into > button.tab,
+.sidebar-list row.drop-into {
+  background-color: alpha(@accent@, 0.25);
+  box-shadow: inset 0 0 0 2px @accent@;
+  border-radius: 9999px;
+  /* The mark has to keep up with the pointer. */
+  transition: none;
+}
+
+.tab-item.drop-before {
+  box-shadow: -2px 0 0 0 @accent@;
+}
+
+.tab-item.drop-after {
+  box-shadow: 2px 0 0 0 @accent@;
+}
+
+.sidebar-list row.drop-before {
+  box-shadow: 0 -2px 0 0 @accent@;
+}
+
+.sidebar-list row.drop-after {
+  box-shadow: 0 2px 0 0 @accent@;
+}
+
 /* Where a dragged pane goes when it is dropped. */
 
 .pane-drop {

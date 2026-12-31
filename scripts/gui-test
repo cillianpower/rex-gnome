@@ -1576,6 +1576,195 @@ def test_drag_panes(h):
     h.until("both panes", lambda: h.pane(first)["on_screen"])
 
 
+class Drag:
+    """A drag of the pointer, from where it presses to where it lets go."""
+
+    def __init__(self, h, start, keys=()):
+        self.h, self.at, self.keys = h, start, keys
+        h.xdo("mousemove", *self.point(start))
+        for key in keys:
+            h.xdo("keydown", key)
+        h.xdo("mousedown", "1")
+
+    @staticmethod
+    def point(at):
+        return str(int(at[0])), str(int(at[1]))
+
+    def to(self, end):
+        start, self.at = self.at, end
+        for step in range(1, 9):
+            self.h.xdo("mousemove", *self.point([a + (b - a) * step / 8 for a, b in zip(start, end)]))
+            time.sleep(0.02)
+        return self
+
+    def release_keys(self):
+        for key in self.keys:
+            self.h.xdo("keyup", key)
+        self.keys = ()
+
+    def drop(self):
+        self.h.xdo("mouseup", "1")
+        self.release_keys()
+
+
+def share_of(bounds, across, down):
+    """A point of a rectangle, as shares of its width and height."""
+    x, y, width, height = bounds
+    return x + width * across, y + height * down
+
+
+def tab_blocks(h, session_id):
+    """The blocks of each tab, in the order of the tabs."""
+    return [[block["block_id"] for layer in window["layers"] for block in layer["blocks"]]
+            for window in h.inspect(session_id)["windows"]]
+
+
+def test_drag_pane_to_tab(h):
+    """A pane that is dropped on a tab goes into it, and between two tabs it gets a tab of its own."""
+    session_id, first = h.fresh_session("pane-to-tab")
+    h.do("pane.split.right")
+    h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+    second = next(block for block in h.blocks(session_id)[0] if block != first)
+    h.key("ctrl+shift+t")
+    h.until("a second tab", lambda: h.tabs(session_id) == (2, 1))
+    third = tab_blocks(h, session_id)[1][0]
+    h.key("alt+1")
+    h.until("the first tab", lambda: h.tabs(session_id) == (2, 0) and h.pane(second)["on_screen"])
+    ids = [window["window_id"] for window in h.inspect(session_id)["windows"]]
+
+    def header(block_id):
+        x, y, _, _ = h.pane(block_id)["bounds"]
+        return x + 80, y - 18
+
+    def tab(index, across=0.5):
+        return share_of(h.state()["tab_bounds"][index], across, 0.5)
+
+    def over():
+        return h.state()["pane_over"]
+
+    # Escape puts it back.
+    drag = Drag(h, header(second)).to(tab(1))
+    h.until("a mark on the other tab", lambda: over() == {"into": ids[1]})
+    h.shot("drag-pane-into-tab")
+    h.xdo("key", "Escape")
+    h.until("Escape to end the drag", lambda: over() is None)
+    drag.drop()
+    time.sleep(0.3)
+    expect(tab_blocks(h, session_id) == [[first, second], [third]], "a canceled drag moved a pane")
+
+    # On its own tab, nothing happens. On another, the pane goes there, and
+    # the window follows it.
+    drag = Drag(h, header(second)).to(tab(0))
+    time.sleep(0.2)
+    expect(over() is None, "the pane's own tab takes it")
+    drag.to(tab(1)).drop()
+    h.until("the pane to go into the other tab", lambda: tab_blocks(h, session_id) == [[first], [third, second]])
+    h.until("the other tab to show it", lambda: h.tabs(session_id) == (2, 1) and h.pane(second)["on_screen"]
+            and h.pane(second)["has_keyboard_focus"])
+
+    # Before the first tab, it gets a tab of its own there.
+    drag = Drag(h, header(second)).to(tab(0, 0.1))
+    h.until("a mark before the first tab", lambda: over() == {"before": ids[0]})
+    h.shot("drag-pane-between-tabs")
+    drag.drop()
+    h.until("a tab of its own", lambda: tab_blocks(h, session_id) == [[second], [first], [third]])
+    h.until("the new tab to show", lambda: h.tabs(session_id) == (3, 0) and h.pane(second)["on_screen"]
+            and h.pane(second)["has_keyboard_focus"])
+    expect(not h.state()["toasts"] or not any("Couldn" in toast for toast in h.state()["toasts"]),
+           f"the move failed: {h.state()['toasts']}")
+    # The shell in it is the one that was there.
+    h.enter("echo still-$((40+2))")
+    h.until("the pane to work", lambda: "still-42" in h.text(second))
+
+    # The only pane of a tab takes its tab along, here to the end.
+    end = h.state()["tab_bounds"][-1]
+    Drag(h, header(second)).to((end[0] + end[2] + 40, end[1] + end[3] / 2)).drop()
+    h.until("the tab to go last", lambda: tab_blocks(h, session_id) == [[first], [third], [second]])
+
+    # Over a tab for a moment, the tab shows, and the pane goes beside one of
+    # its panes.
+    drag = Drag(h, header(second)).to(tab(0))
+    h.until("the tab under the pane to show", lambda: h.tabs(session_id)[1] == 0 and h.pane(first)["on_screen"])
+    drag.to(share_of(h.pane(first)["bounds"], 0.5, 0.9))
+    h.until("a mark over the bottom half", lambda: h.state()["pane_drop"] == [0, 0.5, 1, 0.5])
+    drag.drop()
+    h.until("the pane to go below the other", lambda: tab_blocks(h, session_id) == [[first, second], [third]]
+            and h.pane(second)["on_screen"] and h.pane(second)["bounds"][1] > h.pane(first)["bounds"][1] + 100)
+
+    # The sidebar's tabs take it too.
+    h.do("client.sidebar.toggle")
+    h.until("the tabs in the sidebar", lambda: len(h.state()["sidebar_tab_bounds"]) >= 2)
+    time.sleep(0.5)
+    row = next(row for row in h.state()["sidebar_tab_bounds"] if row["window_id"] == ids[1])
+    drag = Drag(h, header(second)).to(share_of(row["bounds"], 0.5, 0.5))
+    h.until("a mark on the tab in the sidebar", lambda: over() == {"into": ids[1]})
+    h.shot("drag-pane-into-sidebar-tab")
+    drag.drop()
+    h.until("the pane to go into the sidebar's tab", lambda: tab_blocks(h, session_id) == [[first], [third, second]])
+    h.do("client.sidebar.toggle")
+    # What held the place of the new tab ends by itself.
+    h.until("only the three panes to be left", lambda: len(h.api("session.list_blocks", {"session_id": session_id})
+                                                           ["blocks"]) == 3, timeout=14)
+
+
+def test_grab_pane(h):
+    """Ctrl+Alt picks up a pane from anywhere, and docks a floating one. With Shift too, a floating pane moves."""
+    session_id, first = h.fresh_session("grab-pane")
+    h.do("pane.split.right")
+    h.until("a second pane", lambda: len(h.blocks(session_id)[0]) == 2)
+    second = next(block for block in h.blocks(session_id)[0] if block != first)
+    h.until("the second pane's place", lambda: h.pane(second)["on_screen"])
+    pick, move = ("ctrl", "alt"), ("ctrl", "alt", "shift")
+
+    def place(block_id):
+        return h.pane(block_id)["bounds"]
+
+    def layers():
+        return [(layer["kind"], [block["block_id"] for block in layer["blocks"]])
+                for layer in h.inspect(session_id)["windows"][0]["layers"]]
+
+    # From the middle of the terminal, without a selection.
+    Drag(h, share_of(place(first), 0.5, 0.5), pick).to(share_of(place(second), 0.5, 0.5)).drop()
+    h.until("the panes to swap", lambda: place(first)[0] > place(second)[0] + 100)
+    # Without the keys, the same drag stays in the terminal.
+    before = place(first)
+    Drag(h, share_of(place(first), 0.5, 0.5)).to(share_of(place(second), 0.5, 0.5)).drop()
+    time.sleep(0.4)
+    expect(place(first) == before, "a drag without the keys moved the pane")
+
+    h.do("pane.float", {"block_id": first})
+    h.until("a floating pane", lambda: ("floating", [first]) in layers())
+    h.until("its place", lambda: h.pane(first)["on_screen"])
+    x, y, _, _ = place(first)
+    start = share_of(place(first), 0.5, 0.5)
+    Drag(h, start, move).to((start[0] - 90, start[1] - 60)).drop()
+    h.until("the floating pane to follow the pointer", lambda: abs(place(first)[0] - x + 90) < 4
+            and abs(place(first)[1] - y + 60) < 4)
+    expect(("floating", [first]) in layers(), "the move docked the pane")
+
+    # Its header moves it, and shows where it docks while the keys are held.
+    x, y, _, _ = place(first)
+    drag = Drag(h, (x + 80, y - 18)).to((x + 120, y + 10))
+    expect(h.state()["pane_drop"] is None, "a floating pane docks without the keys")
+    drag.keys = pick
+    for key in pick:
+        h.xdo("keydown", key)
+    left, top, width, height = place(second)
+    drag.to((left + width * 0.5, top + height * 0.97))
+    h.until("a mark where it docks", lambda: h.state()["pane_drop"] == [0, 0.5, 1, 0.5])
+    h.shot("dock-floating-pane")
+    drag.drop()
+    h.until("the pane to dock below", lambda: layers() == [("tiled", [second, first])])
+    h.until("its place in the layout", lambda: place(first)[1] > place(second)[1] + 100)
+
+    # The keys also pick up a floating pane.
+    h.do("pane.float", {"block_id": first})
+    h.until("a floating pane again", lambda: ("floating", [first]) in layers() and h.pane(first)["on_screen"])
+    left, top, width, height = place(second)
+    Drag(h, share_of(place(first), 0.5, 0.5), pick).to((left + 12, top + height * 0.5)).drop()
+    h.until("the pane to dock on the left", lambda: layers() == [("tiled", [first, second])])
+
+
 def test_copy_mode(h):
     """Moves through the text with the keyboard and copies from it."""
     session_id, block_id = h.fresh_session("copy-mode")
@@ -4369,6 +4558,8 @@ TESTS = [
     ("program-copy", test_program_copy),
     ("floating-panes", test_floating_panes),
     ("drag-panes", test_drag_panes),
+    ("drag-pane-to-tab", test_drag_pane_to_tab),
+    ("grab-pane", test_grab_pane),
     ("copy-mode", test_copy_mode),
     ("tab-and-pane-actions", test_tab_and_pane_actions),
     ("pickers", test_pickers),

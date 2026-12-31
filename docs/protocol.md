@@ -274,6 +274,13 @@ These are documented, but cost time when missed.
   call, until `eof`.
 - A floating layer's `layout` rectangles are in the window's coordinates,
   like the layer's `bounds`, not the layer's own.
+- `session.move_block` takes an `anchor_block_id` in any tab of the session, so
+  it also moves a pane to another tab. The tab that it leaves closes when it was
+  the only pane.
+- No method makes a tab from a pane that exists, because `session.new_window`
+  always starts new blocks. The app makes a tab with a `sleep` in it, moves the
+  pane beside it, and detaches the `sleep`. A detached block ends with its
+  program, and leaves nothing for Undo Close.
 - `client.keymap` takes `overrides`, layers of recorded shortcuts above
   `init.lua`. The app sends the ones recorded in Settings there, with a
   removal for each default key they replace.

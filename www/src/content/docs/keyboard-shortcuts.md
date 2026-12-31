@@ -46,6 +46,8 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | New session on a host | Ctrl+Alt+N |
 | Mark a tab as unread | Ctrl+Alt+U |
 | Open a link | Ctrl+click |
+| Pick up a pane from anywhere | Ctrl+Alt+drag |
+| Move a floating pane from anywhere | Ctrl+Alt+Shift+drag |
 | Close a tab | Middle click |
 
 ## Change a Key

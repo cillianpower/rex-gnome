@@ -61,7 +61,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 | Works | Not yet |
 | --- | --- |
 | Sessions, tabs, and split panes, live from the server. Zoom, and floating panes that move, resize, and minimize. | |
-| Panes that you drag by their header, to swap with another pane or go beside it | Dropping a pane on a tab |
+| Panes that you drag, to swap with another pane, go beside it, go into another tab, or get a tab of their own | |
 | The local server, and hosts over HTTPS, HTTP, and SSH. Prompts for SSH passphrases and host keys. | |
 | Hosts that the app keeps itself, for a machine with no Rex server. Accounts of a login server. | |
 | Terminal drawing from libghostty-vt: colors, styles, wide characters, box drawing, links, and ligatures | Images (Kitty graphics) |
@@ -170,6 +170,8 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | New session on a host | Ctrl+Alt+N |
 | Mark a tab as unread | Ctrl+Alt+U |
 | Open a link | Ctrl+click |
+| Pick up a pane from anywhere | Ctrl+Alt+drag |
+| Move a floating pane from anywhere | Ctrl+Alt+Shift+drag |
 | Close a tab | Middle click |
 
 To change a key, select its command in the palette and press Ctrl+Return. You can also use Settings > Shortcuts, which stays open while you change more than one. If the key is in use, the app says what it runs and asks first. On niri, the app also knows the keys that niri takes.

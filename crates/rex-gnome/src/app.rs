@@ -90,7 +90,7 @@ pub(crate) struct Selection {
 pub struct App {
     pub(crate) window: adw::ApplicationWindow,
     pub(crate) split: adw::OverlaySplitView,
-    sidebar: gtk::ListBox,
+    pub(crate) sidebar: gtk::ListBox,
     /// Narrows the sidebar to the sessions and tabs whose names match.
     pub(crate) sidebar_filter: gtk::SearchEntry,
     /// A hidden widget whose text color is the background of a pane.
@@ -109,7 +109,7 @@ pub struct App {
     /// settings hide.
     toolbar_revealed: Cell<bool>,
     tabs: gtk::Box,
-    tab_scroller: gtk::ScrolledWindow,
+    pub(crate) tab_scroller: gtk::ScrolledWindow,
     title: gtk::Label,
     stack: gtk::Stack,
     status: adw::StatusPage,
@@ -120,13 +120,19 @@ pub struct App {
     tab_drag: Cell<Option<usize>>,
     /// The tab a press on the tray began on, until it becomes a drag.
     tab_drag_start: Cell<Option<usize>>,
+    /// Where a dragged pane is on the tabs, and the timer that shows the tab
+    /// it stays over.
+    pub(crate) pane_over: RefCell<Option<crate::pane_drop::TabTarget>>,
+    pub(crate) pane_hold: RefCell<Option<glib::SourceId>>,
+    /// The point where a dragged pane scrolls the tabs, while it does.
+    pub(crate) pane_outside_at: Cell<Option<(f64, f64)>>,
     /// The tabs of the toolbar, in order.
-    tab_buttons: RefCell<Vec<TabButton>>,
+    pub(crate) tab_buttons: RefCell<Vec<TabButton>>,
     /// The active tab and the number of tabs that the tray last scrolled to.
     revealed_tab: RefCell<Option<(String, usize)>>,
     /// Whether the tray keeps the active tab in view. A person who scrolls
     /// the tab away stops it.
-    tray_follows: Cell<bool>,
+    pub(crate) tray_follows: Cell<bool>,
     /// The drag of the sidebar's edge that is under way.
     sidebar_resize: RefCell<Option<EdgeDrag>>,
     /// The rows of the sidebar, in order.
@@ -427,6 +433,9 @@ impl App {
             tab_ids: RefCell::default(),
             tab_drag: Cell::new(None),
             tab_drag_start: Cell::new(None),
+            pane_over: RefCell::new(None),
+            pane_hold: RefCell::new(None),
+            pane_outside_at: Cell::new(None),
             tab_buttons: RefCell::default(),
             revealed_tab: RefCell::default(),
             tray_follows: Cell::new(true),
@@ -789,6 +798,11 @@ impl App {
             #[weak]
             app,
             move |block_id, other, placement| app.drop_pane(block_id, other, placement)
+        ));
+        app.layout.connect_pane_outside(glib::clone!(
+            #[weak]
+            app,
+            move |block_id, what| app.pane_outside(block_id, what)
         ));
 
         app.palette.set_on_close(glib::clone!(
@@ -1740,7 +1754,7 @@ impl App {
     }
 
     /// What each row of the sidebar stands for, in order.
-    fn sidebar_items(&self) -> Vec<SidebarItem> {
+    pub(crate) fn sidebar_items(&self) -> Vec<SidebarItem> {
         self.sidebar_kept.borrow().iter().map(|row| row.item.clone()).collect()
     }
 
@@ -2548,14 +2562,16 @@ impl App {
             .collect();
         placed.retain(|(block_id, _)| terminals.contains(&block_id.as_str()));
         // A zoomed pane has no other to go beside.
-        let tiles = placed
-            .iter()
-            .filter(|(block_id, _)| zoomed.is_none() && !floating.contains(block_id))
-            .map(|(block_id, rect)| Tile {
-                block_id: block_id.clone(),
-                rect: *rect,
-            });
-        self.layout.set_tiles(tiles.collect());
+        let tiles = placed.iter().filter(|_| zoomed.is_none()).map(|(block_id, rect)| Tile {
+            block_id: block_id.clone(),
+            rect: *rect,
+            layer_id: window
+                .layers
+                .iter()
+                .filter(|layer| layer.is_floating())
+                .find(|layer| layer.blocks.iter().any(|block| block.block_id == *block_id))
+                .map(|layer| layer.layer_id.clone()),
+        });
 
         // Drop the panes of blocks that are gone from the session.
         let alive: Vec<&str> = session
@@ -2565,6 +2581,7 @@ impl App {
             .flat_map(WindowView::blocks)
             .map(|block| block.block_id.as_str())
             .collect();
+        self.layout.set_tiles(tiles.collect(), &alive);
         self.panes
             .borrow_mut()
             .retain(|block_id, _| alive.contains(&block_id.as_str()));
@@ -3426,6 +3443,7 @@ impl App {
             .map(|toast| toast.title().map(String::from).unwrap_or_default())
             .collect();
         state["tab_close_gaps"] = json!(self.tab_close_gaps());
+        state["pane_over"] = self.pane_over_state();
         state["panes_moving"] = json!(self.layout.is_moving());
         state["panes_leaving"] = json!(self.layout.leaving());
         state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));

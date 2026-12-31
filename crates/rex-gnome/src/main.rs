@@ -22,6 +22,7 @@ mod own_hosts;
 mod pairing;
 mod palette;
 mod pane;
+mod pane_drop;
 mod perform;
 mod pickers;
 mod preferences;
