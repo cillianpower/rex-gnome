@@ -3797,13 +3797,13 @@ def test_system_colors(h):
 
 
 def test_floating_style(h):
-    """A gtk.css styles all that floats over the terminals by one class, `floating`."""
+    """A gtk.css styles floating panes by the class `floating`, and the palette as any dialog."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
     os.makedirs(os.path.dirname(styles), exist_ok=True)
     try:
         h.stop_app()
         with open(styles, "w") as file:
-            file.write(".floating { background-color: #405060; }\n")
+            file.write(".floating, dialog-host > dialog sheet { background-color: #405060; }\n")
         h.start_app()
         session_id, _ = h.fresh_session("floating-style")
 

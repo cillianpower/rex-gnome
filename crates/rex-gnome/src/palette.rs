@@ -3,11 +3,18 @@
 //! One widget serves the Command Palette, the session picker, and prompts
 //! for a line of text such as a new name.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::{gdk, glib};
+
+/// The most height that the list takes.
+const LIST_HEIGHT: i32 = 420;
+
+/// The height that is left for the rest of the palette and its margins, in a
+/// window that is too low for the whole list.
+const AROUND_LIST: i32 = 170;
 
 /// One row of the palette.
 #[derive(Clone)]
@@ -90,6 +97,9 @@ struct Multiple {
 
 #[derive(Default)]
 struct State {
+    open: bool,
+    /// The keys that came while the dialog could not take them yet.
+    early_keys: Option<Vec<(gdk::Key, gdk::ModifierType)>>,
     items: Vec<Item>,
     /// The items that match the query, as indexes into `items`.
     shown: Vec<usize>,
@@ -114,8 +124,11 @@ struct State {
 
 #[derive(Clone)]
 pub struct Palette {
-    /// The layer to put over the window's content.
-    pub root: gtk::Box,
+    /// A dialog of libadwaita, so that it looks and behaves like the others,
+    /// under a person's own `gtk.css` too.
+    dialog: adw::Dialog,
+    window: glib::WeakRef<adw::ApplicationWindow>,
+    card: gtk::Box,
     heading: gtk::Label,
     entry: gtk::Entry,
     list: gtk::ListBox,
@@ -136,19 +149,9 @@ fn matches(text: &str, query: &str) -> bool {
 }
 
 impl Palette {
-    pub fn new() -> Self {
-        // The root covers the window, so that a click outside the card
-        // closes the palette.
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.add_css_class("palette-scrim");
-        root.set_visible(false);
-
+    pub fn new(window: &adw::ApplicationWindow) -> Self {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("palette");
-        card.add_css_class("floating");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Start);
-        card.set_margin_top(48);
 
         // Says what is being asked, for a question from a script.
         let heading = gtk::Label::new(None);
@@ -170,7 +173,7 @@ impl Palette {
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroller.set_propagate_natural_height(true);
-        scroller.set_max_content_height(420);
+        scroller.set_max_content_height(LIST_HEIGHT);
         scroller.set_child(Some(&list));
         card.append(&scroller);
         // Says what the keys do, as on the Mac.
@@ -179,10 +182,18 @@ impl Palette {
         footer.set_xalign(1.0);
         footer.set_visible(false);
         card.append(&footer);
-        root.append(&card);
+
+        let dialog = adw::Dialog::builder()
+            .child(&card)
+            .follows_content_size(true)
+            .focus_widget(&entry)
+            .build();
+        dialog.add_css_class("palette-dialog");
 
         let palette = Self {
-            root,
+            dialog,
+            window: window.downgrade(),
+            card,
             heading,
             entry,
             list,
@@ -195,24 +206,31 @@ impl Palette {
     }
 
     fn connect(&self) {
+        // The dialog covers the window, and dims what is around its card. A
+        // click there closes the palette, as it closes a menu.
         let outside = gtk::GestureClick::new();
+        outside.set_propagation_phase(gtk::PropagationPhase::Capture);
         outside.connect_pressed(glib::clone!(
             #[strong(rename_to = palette)]
             self,
             move |gesture, _, x, y| {
-                // Only a click on the scrim itself counts, not one that
-                // reached it through the card.
                 let on_card = palette
-                    .root
+                    .dialog
                     .pick(x, y, gtk::PickFlags::DEFAULT)
-                    .is_some_and(|widget| widget != *palette.root.upcast_ref::<gtk::Widget>());
+                    .is_some_and(|widget| widget == palette.card || widget.is_ancestor(&palette.card));
                 if !on_card {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     palette.close();
                 }
             }
         ));
-        self.root.add_controller(outside);
+        self.dialog.add_controller(outside);
+        // Something else can close a dialog too, such as a swipe.
+        self.dialog.connect_closed(glib::clone!(
+            #[strong(rename_to = palette)]
+            self,
+            move |_| palette.close()
+        ));
 
         self.entry.connect_changed(glib::clone!(
             #[strong(rename_to = palette)]
@@ -237,29 +255,81 @@ impl Palette {
             #[strong(rename_to = palette)]
             self,
             move |_, key, _, state| {
-                let control = state.contains(gdk::ModifierType::CONTROL_MASK);
-                match key {
-                    gdk::Key::Return | gdk::Key::KP_Enter if control && palette.is_multiple() => {
-                        palette.confirm_checked();
-                    }
-                    gdk::Key::Return | gdk::Key::KP_Enter if control => palette.alternate_selected(),
-                    gdk::Key::Escape => palette.close(),
-                    gdk::Key::Down => palette.move_selection(1),
-                    gdk::Key::Up => palette.move_selection(-1),
-                    gdk::Key::n if control => palette.move_selection(1),
-                    gdk::Key::p if control => palette.move_selection(-1),
-                    gdk::Key::j if control && palette.vim_keys() => palette.move_selection(1),
-                    gdk::Key::k if control && palette.vim_keys() => palette.move_selection(-1),
-                    gdk::Key::k if control => {
-                        let position = palette.entry.position();
-                        palette.entry.delete_text(position, -1);
-                    }
-                    _ => return glib::Propagation::Proceed,
+                if palette.take_key(key, state) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
                 }
-                glib::Propagation::Stop
             }
         ));
         self.entry.add_controller(keys);
+    }
+
+    /// Does what a key means in the palette. Returns false for a key that is
+    /// the field's own.
+    fn take_key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        let control = state.contains(gdk::ModifierType::CONTROL_MASK);
+        match key {
+            gdk::Key::Return | gdk::Key::KP_Enter if control && self.is_multiple() => self.confirm_checked(),
+            gdk::Key::Return | gdk::Key::KP_Enter if control => self.alternate_selected(),
+            gdk::Key::Escape => self.close(),
+            gdk::Key::Down => self.move_selection(1),
+            gdk::Key::Up => self.move_selection(-1),
+            gdk::Key::n if control => self.move_selection(1),
+            gdk::Key::p if control => self.move_selection(-1),
+            gdk::Key::j if control && self.vim_keys() => self.move_selection(1),
+            gdk::Key::k if control && self.vim_keys() => self.move_selection(-1),
+            gdk::Key::k if control => {
+                let position = self.entry.position();
+                self.entry.delete_text(position, -1);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Keeps a key that came before the dialog can take it. Returns false
+    /// once the dialog can.
+    pub fn hold_key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        match &mut self.state.borrow_mut().early_keys {
+            Some(keys) => {
+                keys.push((key, state));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Does what the keys mean that came too early.
+    fn take_early_keys(&self) {
+        let keys = self.state.borrow_mut().early_keys.take();
+        for (key, state) in keys.unwrap_or_default() {
+            // A key before this one can have closed the palette, or opened it
+            // anew.
+            if !self.is_open() {
+                return;
+            }
+            if self.hold_key(key, state) || self.take_key(key, state) {
+                continue;
+            }
+            let command = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK;
+            match key {
+                gdk::Key::Return | gdk::Key::KP_Enter => self.activate_selected(),
+                gdk::Key::BackSpace if self.entry.selection_bounds().is_some() => self.entry.delete_selection(),
+                gdk::Key::BackSpace => self
+                    .entry
+                    .delete_text((self.entry.position() - 1).max(0), self.entry.position()),
+                _ if state.intersects(command) => {}
+                _ => {
+                    if let Some(character) = key.to_unicode().filter(|character| !character.is_control()) {
+                        self.entry.delete_selection();
+                        let mut position = self.entry.position();
+                        self.entry.insert_text(&character.to_string(), &mut position);
+                        self.entry.set_position(position);
+                    }
+                }
+            }
+        }
     }
 
     /// The titles of the rows shown, for tests.
@@ -294,7 +364,22 @@ impl Palette {
     }
 
     pub fn is_open(&self) -> bool {
-        self.root.is_visible()
+        self.state.borrow().open
+    }
+
+    /// The widget that gets the keys while the palette is open.
+    pub fn dialog(&self) -> &gtk::Widget {
+        self.dialog.upcast_ref()
+    }
+
+    /// Whether a dialog of the window is the palette.
+    pub fn is(&self, dialog: &adw::Dialog) -> bool {
+        self.dialog == *dialog
+    }
+
+    /// What the palette shows, for tests.
+    pub fn card(&self) -> &gtk::Widget {
+        self.card.upcast_ref()
     }
 
     fn is_multiple(&self) -> bool {
@@ -432,20 +517,53 @@ impl Palette {
         }
         self.entry.set_placeholder_text(Some(placeholder));
         self.entry.set_text(initial);
-        self.root.set_visible(true);
+        self.dialog.set_title(placeholder);
+        self.scroller.set_min_content_height(-1);
+        let was_open = std::mem::replace(&mut self.state.borrow_mut().open, true);
+        let window = self.window.upgrade();
+        self.dialog.present(window.as_ref());
+        if !was_open {
+            // The dialog gives its field the focus in the second frame, and
+            // selects the text there. What was typed by then would be lost.
+            // GTK calls the newest callback first, so this one waits for the
+            // frame after that.
+            self.state.borrow_mut().early_keys = Some(Vec::new());
+            let frames = Cell::new(0);
+            self.dialog.add_tick_callback(glib::clone!(
+                #[strong(rename_to = palette)]
+                self,
+                move |_, _| {
+                    frames.set(frames.get() + 1);
+                    if frames.get() < 3 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    palette.take_early_keys();
+                    glib::ControlFlow::Break
+                }
+            ));
+        }
         self.refilter();
+        // The dialog is in the middle of the window. It keeps its height
+        // while fewer rows match, so that the field stays in its place.
+        let room = window.map_or(LIST_HEIGHT, |window| window.height() - AROUND_LIST);
+        let (_, rows, _, _) = self.list.measure(gtk::Orientation::Vertical, -1);
+        if self.list.row_at_index(0).is_some() {
+            self.scroller
+                .set_min_content_height(rows.min(room).clamp(0, LIST_HEIGHT));
+        }
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
     }
 
     pub fn close(&self) {
-        if !self.is_open() {
+        if !std::mem::take(&mut self.state.borrow_mut().open) {
             return;
         }
-        self.root.set_visible(false);
+        self.dialog.force_close();
         self.set_heading("");
         let (on_close, on_dismiss) = {
             let mut state = self.state.borrow_mut();
+            state.early_keys = None;
             state.items.clear();
             state.shown.clear();
             state.submit = None;
@@ -524,7 +642,8 @@ impl Palette {
         self.footer.set_visible(!footer.is_empty());
         self.footer.set_text(&footer);
 
-        self.scroller.set_visible(self.list.row_at_index(0).is_some());
+        self.scroller
+            .set_visible(self.list.row_at_index(0).is_some() || self.scroller.min_content_height() > 0);
         let row = self.list.row_at_index(selected).or_else(|| self.list.row_at_index(0));
         if let Some(row) = row {
             self.list.select_row(Some(&row));

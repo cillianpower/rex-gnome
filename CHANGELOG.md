@@ -27,7 +27,7 @@
 - Hold Ctrl+Alt to pick up a pane from anywhere on it. This also takes a floating pane back into the layout.
 - Hold Ctrl+Alt while you drag a floating pane by its header, and a mark shows where it docks.
 - Hold Ctrl+Alt+Shift to move a floating pane from anywhere on it.
-- The command palette has the style class `floating`, as floating panes do. A `gtk.css` can use it to style all that floats over the terminals.
+- The command palette is a dialog of libadwaita. It is in the middle of the window, it keeps its height while you type, and a `gtk.css` that styles dialogs styles it too. Floating panes have the style class `floating`.
 
 ### Sidebar
 

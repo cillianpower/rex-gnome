@@ -392,7 +392,7 @@ impl App {
         split.set_sidebar_width_fraction(0.5);
         center.set_visible_child_name(if settings.show_sidebar { "title" } else { "tabs" });
 
-        let palette = Palette::new();
+        let palette = Palette::new(&window);
         let key_hints = gtk::Box::new(gtk::Orientation::Vertical, 6);
         key_hints.add_css_class("key-hints");
         key_hints.set_halign(gtk::Align::Center);
@@ -407,7 +407,6 @@ impl App {
         pane_color.add_css_class("pane-color");
         pane_color.set_visible(false);
         overlay.add_overlay(&pane_color);
-        overlay.add_overlay(&palette.root);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
@@ -561,16 +560,20 @@ impl App {
 
         // Shortcuts are read before the terminal sees the key, because the
         // terminal takes every key it is given.
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(glib::clone!(
-            #[weak]
-            app,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |controller, _, _, _| app.key_pressed(controller)
-        ));
-        app.window.add_controller(keys);
+        // The keys of a dialog do not pass through the window, and the
+        // palette is one.
+        for widget in [app.window.upcast_ref::<gtk::Widget>(), app.palette.dialog()] {
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(glib::clone!(
+                #[weak]
+                app,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |controller, _, _, _| app.key_pressed(controller)
+            ));
+            widget.add_controller(keys);
+        }
 
         // Scrolling over the tabs moves through them.
         let tab_scroll = gtk::EventControllerScroll::new(
@@ -2879,9 +2882,14 @@ impl App {
         self.modes.borrow().last().map(|(name, _)| name.clone())
     }
 
+    /// The dialog on top, if it is not the palette.
+    fn other_dialog(&self) -> Option<adw::Dialog> {
+        self.window.visible_dialog().filter(|dialog| !self.palette.is(dialog))
+    }
+
     fn key_pressed(self: &Rc<Self>, controller: &gtk::EventControllerKey) -> glib::Propagation {
         // A dialog has the keyboard to itself.
-        if self.window.visible_dialog().is_some() {
+        if self.other_dialog().is_some() {
             return glib::Propagation::Proceed;
         }
         let Some(event) = controller
@@ -2916,6 +2924,7 @@ impl App {
                     self.run(&binding.action, &binding.args);
                     glib::Propagation::Stop
                 }
+                _ if self.palette.hold_key(event.keyval(), event.modifier_state()) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             };
         }
@@ -3172,7 +3181,7 @@ impl App {
                 let follows = self.settings.borrow().focus_follows_mouse;
                 let focused = self.focused_block.borrow().as_deref() == Some(block_id);
                 // A list or a dialog over the panes keeps the focus.
-                let covered = self.palette.is_open() || self.window.visible_dialog().is_some();
+                let covered = self.window.visible_dialog().is_some();
                 if follows
                     && !focused
                     && !covered
@@ -3373,6 +3382,7 @@ impl App {
                         "glide": frames.glide,
                         "trail": frames.trail,
                         "flash": frames.flash,
+                        "shaped": frames.shaped,
                     },
                     "bounds": bounds,
                     "cell_width": cell_width,
@@ -3382,7 +3392,6 @@ impl App {
                     "find_status": pane.find_status(),
                     "block_id": pane.block_id,
                     "focused": pane.is_focused(),
-                        "shaped": frames.shaped,
                     "has_keyboard_focus": pane.terminal.has_focus(),
                     "on_screen": self.is_on_screen(pane),
                     "shown": self.layout.shown_rect(pane.root.upcast_ref()),
@@ -3418,7 +3427,7 @@ impl App {
             })),
             "panes": panes,
             "palette_open": self.palette.is_open(),
-            "dialog_open": self.window.visible_dialog().is_some(),
+            "dialog_open": self.other_dialog().is_some(),
             "sidebar": self.split.shows_sidebar(),
             "sidebar_side": if self.split.sidebar_position() == gtk::PackType::End { "right" } else { "left" },
             "toolbar": {
@@ -3477,16 +3486,11 @@ impl App {
         state["pane_over"] = self.pane_over_state();
         state["panes_moving"] = json!(self.layout.is_moving());
         state["panes_leaving"] = json!(self.layout.leaving());
-        state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));
-        state["dialog_text"] = json!(
-            self.window
-                .visible_dialog()
-                .and_downcast::<adw::AlertDialog>()
-                .map(|dialog| [
-                    dialog.heading().unwrap_or_default().to_string(),
-                    dialog.body().to_string()
-                ])
-        );
+        state["dialog_title"] = json!(self.other_dialog().map(|dialog| dialog.title().to_string()));
+        state["dialog_text"] = json!(self.other_dialog().and_downcast::<adw::AlertDialog>().map(|dialog| [
+            dialog.heading().unwrap_or_default().to_string(),
+            dialog.body().to_string()
+        ]));
         state["switches"] = crate::preferences::switches_state(self);
         state["shortcut_rows"] = crate::preferences::shortcut_rows_state(self);
         let place = |widget: &gtk::Widget| {
@@ -3500,7 +3504,7 @@ impl App {
         }));
         state["pane_drop"] = json!(self.layout.drop_rect());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
-        state["palette_bounds"] = json!(self.palette.root.first_child().and_then(|card| place(&card)));
+        state["palette_bounds"] = json!(place(self.palette.card()));
         state["tabs_cut"] = json!(
             self.tab_buttons
                 .borrow()
@@ -3561,11 +3565,11 @@ fn send_input(host: &Rc<Host>, session_id: &str, block_id: &str, input: Input) {
             }
             event("mouse", payload);
         }
+        // The server gives the program one step for each event, however
+        // large its delta is.
         Input::Wheel {
             across,
             down,
-        // The server gives the program one step for each event, however
-        // large its delta is.
             column,
             row,
             mods,
