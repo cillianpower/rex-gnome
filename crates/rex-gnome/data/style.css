@@ -29,17 +29,14 @@ window.rex-window overlay-split-view .sidebar-pane {
 
 .tab-tray {
   background-color: @tray@;
-  border-radius: 9999px;
+  border-radius: 17px;
   padding: 2px;
 }
 
-/* The room at the end is for the button that closes the tab, which lies
-   over it. */
-
 .tab-tray button.tab {
   min-height: 30px;
-  padding: 0 26px 0 10px;
-  border-radius: 9999px;
+  padding: 0 2px 0 10px;
+  border-radius: 15px;
   font-weight: normal;
   color: @tab_text@;
   background: none;

@@ -3927,38 +3927,121 @@ def test_sidebar_resize(h):
             h.rex("session", "kill", session_id, check=False)
 
 
-def test_toolbar_height(h):
-    """The toolbar is as high as other header bars, and a gtk.css that makes those shorter works on it."""
+@contextlib.contextmanager
+def user_styles(h, label, css):
+    """Runs the app with a gtk.css of the user, and shows a session in it."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
+    os.makedirs(os.path.dirname(styles), exist_ok=True)
+    h.stop_app()
+    try:
+        with open(styles, "w") as file:
+            file.write(css)
+        h.start_app()
+        h.action("select-session", label)
+        h.until("the tab", lambda: h.state()["tab_bounds"])
+        time.sleep(0.3)
+        yield
+    finally:
+        # First, so that a crash of the app does not leave it for other tests.
+        os.remove(styles)
+        try:
+            h.stop_app()
+        finally:
+            h.start_app()
+
+
+def test_toolbar_height(h):
+    """A gtk.css that makes header bars shorter works on the toolbar."""
     h.fresh_session("toolbar-height")
 
     def height():
         return h.state()["toolbar"]["bounds"][3]
 
-    def restart():
-        h.stop_app()
-        h.start_app()
-        h.action("select-session", "toolbar-height")
-        h.until("the tab", lambda: h.state()["tab_bounds"])
-
     # libadwaita's own height for a header bar.
     expect(height() == 46, f"the toolbar is {height()} high, not 46")
-    os.makedirs(os.path.dirname(styles), exist_ok=True)
-    try:
-        with open(styles, "w") as file:
-            file.write("toolbarview > .top-bar headerbar { min-height: 32px; }\n"
-                       "toolbarview > .top-bar headerbar > windowhandle > box { padding: 0 5px; }\n"
-                       "headerbar button { min-height: 22px; padding: 0 8px; }\n"
-                       "headerbar box.start button, headerbar box.end button { margin: 5px 0; }\n"
-                       # Desktops that show window buttons need this too.
-                       "windowcontrols > button > image { padding: 0; }\n")
-        restart()
+    h.shot("toolbar-default")
+    with user_styles(h, "toolbar-height", """
+            headerbar { min-height: 32px; }
+            headerbar > windowhandle > box { padding: 0 5px; }
+            headerbar button { min-height: 22px; padding: 0 8px; }
+            """):
         h.shot("toolbar-short")
         expect(height() == 32, f"the toolbar is {height()} high, not the 32 that gtk.css asks for")
+
+
+def test_session_button(h):
+    """The session button shows the session and its host on one line, and shortens them before the tabs lose their room."""
+    session = "a session with a name that is much longer than the toolbar has room for"
+    host = "a-host-with-a-name-that-is-also-much-too-long.example"
+    socket = os.path.join(h.dir, "long.sock")
+    h.focus_window()
+    window = h.xdo("getwindowfocus")
+    size = dict(line.split("=") for line in h.xdo("getwindowgeometry", "--shell", window).splitlines())
+    host_id = None
+
+    def toolbar():
+        return h.state()["toolbar"]
+
+    try:
+        h.start_server("long-server", socket, "long-state")
+        h.rex("new", session, "--", *SHELL, socket=socket)
+        host_id = h.api("hosts.put", {"host": {"label": host, "endpoints": [f"unix://{socket}"]}})["host"]["id"]
+        h.until("the app to learn of the session",
+                lambda: any(s["label"] == session for item in h.state()["hosts"] for s in item["sessions"]))
+        h.action("select-session", session)
+        h.until("the full names in the tooltip",
+                lambda: toolbar()["session_tooltip"] == f"{session}\n{host}\nChange Session…")
+        for width in (int(size["WIDTH"]), 700):
+            h.xdo("windowsize", window, str(width), size["HEIGHT"])
+            h.until(f"the window to be {width} wide",
+                    lambda: abs(toolbar()["bounds"][2] + 2 * h.state()["surface_offset"][0] - width) <= 2)
+            time.sleep(0.3)
+            h.shot(f"session-button-{width}")
+            bar = toolbar()
+            name, beside = bar["session_name"], bar["session_host"]
+            expect(name[0] + name[2] <= beside[0], f"the host at {beside} is not beside the name at {name}")
+            expect(name[1] < beside[1] + beside[3] / 2 < name[1] + name[3], "the host is not on the line of the name")
+            expect(bar["tabs_width"] >= 160, f"in a window {width} wide, the tabs have {bar['tabs_width']}")
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar", lambda: h.state()["sidebar"])
+        time.sleep(0.5)
+        h.shot("session-button-sidebar")
+        expect(toolbar()["title"][2] >= 60, f"beside the sidebar, the tab's title has {toolbar()['title'][2]}")
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar to close", lambda: not h.state()["sidebar"])
+        h.stop("long-server")
+        h.until("the state of the host", lambda: toolbar()["host_state"].startswith(" · "))
+        h.shot("session-button-offline")
+        bar = toolbar()
+        expect(not bar["host_state_shortened"], "a long name hides the state of the host")
+        expect(bar["session_tooltip"].startswith(f"{session}\n{host} · "),
+               f"the tooltip of an offline host is {bar['session_tooltip']!r}")
     finally:
-        h.stop_app()
-        os.remove(styles)
-        h.start_app()
+        # What needs no answer from the app comes first, in case it crashed.
+        if host_id:
+            h.api("hosts.remove", {"id": host_id})
+        h.stop("long-server")
+        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"], check=False)
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.toggle")
+    h.until("the host to go", lambda: len(h.state()["hosts"]) == 1)
+
+
+def test_tab_close_room(h):
+    """The close button of a tab stays clear of the title, also with a gtk.css that sets the padding of buttons."""
+    h.fresh_session("tab-close-room")
+
+    def check(name):
+        h.shot(name)
+        ends = h.state()["toolbar"]["tab_ends"]
+        expect(ends, "no tabs in the toolbar")
+        for content, close in ends:
+            expect(content <= close, f"{name}: the title ends at {content}, and the close button starts at {close}")
+
+    check("tab-close-default")
+    for padding in (0, 8, 16):
+        with user_styles(h, "tab-close-room", f"headerbar button {{ padding: 0 {padding}px; }}"):
+            check(f"tab-close-{padding}")
 
 
 def test_activity(h):
@@ -4741,6 +4824,8 @@ TESTS = [
     ("sidebar-top", test_sidebar_top),
     ("sidebar-resize", test_sidebar_resize),
     ("toolbar-height", test_toolbar_height),
+    ("session-button", test_session_button),
+    ("tab-close-room", test_tab_close_room),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),

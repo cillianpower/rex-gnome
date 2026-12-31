@@ -98,6 +98,8 @@ pub struct App {
     pane_color: gtk::Box,
     session_label: gtk::Label,
     host_label: gtk::Label,
+    host_state_label: gtk::Label,
+    session_button: gtk::Button,
     /// The toolbar, and the view that holds it above or below the panes.
     header: adw::HeaderBar,
     content_view: adw::ToolbarView,
@@ -285,18 +287,26 @@ impl App {
         session_label.add_css_class("session-name");
         let host_label = gtk::Label::new(None);
         host_label.add_css_class("session-host");
+        // Its own label, so that a long name never hides it.
+        let host_state_label = gtk::Label::new(None);
+        host_state_label.add_css_class("session-host");
+        let host_text = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        host_text.append(&host_label);
+        host_text.append(&host_state_label);
         // One line, so that the toolbar can be as short as other header bars.
         let session_text = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_text.set_valign(gtk::Align::Center);
-        // Long names are cut, because the tabs need the room.
-        for label in [&session_label, &host_label] {
-            label.set_ellipsize(pango::EllipsizeMode::End);
-            label.set_max_width_chars(24);
-        }
         session_label.set_valign(gtk::Align::Baseline);
+        host_text.set_valign(gtk::Align::Baseline);
         host_label.set_valign(gtk::Align::Baseline);
+        host_state_label.set_valign(gtk::Align::Baseline);
+        // Long names leave room for the tabs.
+        session_label.set_ellipsize(pango::EllipsizeMode::End);
+        session_label.set_max_width_chars(26);
+        host_label.set_ellipsize(pango::EllipsizeMode::End);
+        host_label.set_max_width_chars(26);
         session_text.append(&session_label);
-        session_text.append(&host_label);
+        session_text.append(&host_text);
         let session_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         session_content.append(&gtk::Image::from_icon_name("rex-session-symbolic"));
         session_content.append(&session_text);
@@ -304,7 +314,6 @@ impl App {
         session_button.add_css_class("flat");
         session_button.add_css_class("session-button");
         session_button.set_child(Some(&session_content));
-        session_button.set_tooltip_text(Some("Change Session…"));
         header.pack_start(&session_button);
 
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -318,12 +327,18 @@ impl App {
         // Else the header bar keeps the tray in its middle, with no use for
         // the room beside it.
         tab_scroller.set_propagate_natural_width(true);
+        // In a narrow window, the names on the session button give way first.
+        tab_scroller.set_min_content_width(160);
         tab_scroller.set_child(Some(&tabs));
         let title = gtk::Label::new(None);
         title.add_css_class("heading");
         title.set_ellipsize(pango::EllipsizeMode::End);
+        // As with the tabs, the names on the session button give way first.
+        title.set_width_chars(10);
         let center = gtk::Stack::new();
         center.set_hexpand(true);
+        // The title needs no more room than it has when the tabs are hidden.
+        center.set_hhomogeneous(false);
         center.add_named(&tab_scroller, Some("tabs"));
         center.add_named(&title, Some("title"));
         header.set_title_widget(Some(&center));
@@ -411,6 +426,8 @@ impl App {
             pane_color,
             session_label,
             host_label,
+            host_state_label,
+            session_button: session_button.clone(),
             header,
             content_view,
             applied_layout: RefCell::new("above".to_owned()),
@@ -2164,27 +2181,55 @@ impl App {
         row.add_controller(click);
     }
 
+    /// Shows a session and its host on the session button. The button can
+    /// shorten them, so its tooltip has them in full. Without a session, the
+    /// button keeps the last name until the host lists its sessions.
+    fn show_session_name(&self, session: Option<&str>, host: &str, state: &str) {
+        if let Some(session) = session {
+            self.session_label.set_text(session);
+        }
+        self.host_label.set_text(host);
+        self.host_state_label.set_text(state);
+        // An empty box would still take the space before it.
+        if let Some(host_text) = self.host_label.parent() {
+            host_text.set_visible(!host.is_empty());
+        }
+        let session = if host.is_empty() {
+            Default::default()
+        } else {
+            self.session_label.text()
+        };
+        let names = [session.as_str(), &format!("{host}{state}"), "Change Session…"];
+        let tooltip = names
+            .into_iter()
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.session_button.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+            self.session_button.set_tooltip_text(Some(&tooltip));
+        }
+    }
+
     fn refresh_toolbar(self: &Rc<Self>) {
         let Some((host, session_id)) = self.selected() else {
             self.show_tabs(&[]);
-            self.session_label.set_text("No Session");
-            self.host_label.set_text("");
+            self.show_session_name(Some("No Session"), "", "");
             self.title.set_text("");
             self.tabs.set_visible(false);
             self.window.set_title(Some("Rex"));
             return;
         };
-        let host_text = match host.state() {
-            ConnectionState::Connected => host.label(),
-            ConnectionState::Connecting => format!("{} · Connecting…", host.label()),
-            ConnectionState::Disconnected(_) => format!("{} · Offline", host.label()),
+        let state = match host.state() {
+            ConnectionState::Connected => "",
+            ConnectionState::Connecting => " · Connecting…",
+            ConnectionState::Disconnected(_) => " · Offline",
         };
-        self.host_label.set_text(&host_text);
         let Some(session) = host.session(&session_id) else {
+            self.show_session_name(None, &host.label(), state);
             self.show_tabs(&[]);
             return;
         };
-        self.session_label.set_text(&session.label);
+        self.show_session_name(Some(&session.label), &host.label(), state);
         if self.quick_terminal.get() {
             self.window.set_title(Some("Quick Terminal"));
         } else {
@@ -3221,6 +3266,25 @@ impl App {
         bounds
     }
 
+    /// Where a widget is in the window, without the shadow around it.
+    fn bounds_in_window(&self, widget: &impl IsA<gtk::Widget>) -> Option<[f32; 4]> {
+        let bounds = widget.compute_bounds(&self.window)?;
+        Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
+    }
+
+    /// Where the content of each tab of the toolbar ends, and where its
+    /// close button starts, for tests.
+    fn tab_ends(&self) -> Vec<[f32; 2]> {
+        let tabs = self.tab_buttons.borrow();
+        tabs.iter()
+            .filter_map(|tab| {
+                let content = tab.content.compute_bounds(&self.window)?;
+                let close = tab.close.compute_bounds(&self.window)?;
+                Some([content.x() + content.width(), close.x()])
+            })
+            .collect()
+    }
+
     /// Where each tab row of the sidebar is, in the window, for tests.
     fn sidebar_tab_bounds(&self) -> Vec<Value> {
         if !self.split.shows_sidebar() {
@@ -3385,12 +3449,18 @@ impl App {
             "toolbar": {
                 "below": *self.applied_layout.borrow() == "below",
                 "shown": self.content_view.reveals_top_bars(),
-                "bounds": self.header.compute_bounds(&self.window).map(|bounds| {
-                    [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
-                }),
                 "tabs": self.tab_scroller.compute_bounds(&self.window).map(|bounds| {
                     [bounds.x() + self.window.surface_transform().0 as f32, bounds.width()]
                 }),
+                "tab_ends": self.tab_ends(),
+                "tabs_width": self.tabs.ancestor(gtk::ScrolledWindow::static_type()).map(|tabs| tabs.width()),
+                "session_tooltip": self.session_button.tooltip_text().map(|text| text.to_string()),
+                "title": self.bounds_in_window(&self.title),
+                "session_name": self.bounds_in_window(&self.session_label),
+                "session_host": self.bounds_in_window(&self.host_label),
+                "host_state": self.host_state_label.text().to_string(),
+                "host_state_shortened": self.host_state_label.layout().is_ellipsized(),
+                "bounds": self.bounds_in_window(&self.header),
             },
             // Where the window's content starts on its surface, which is
             // larger by the shadow around the window.

@@ -361,6 +361,8 @@ pub(crate) struct TabButton {
     pub close: gtk::Button,
     /// What the tab shows. Its preview reads this when it opens.
     pub info: Rc<RefCell<Option<TabInfo>>>,
+    /// The tab's icons, title, and status.
+    pub content: gtk::Box,
     icons: gtk::Box,
     label: gtk::Label,
     muted: gtk::Image,
@@ -396,7 +398,17 @@ impl TabButton {
         button.add_css_class("flat");
         button.add_css_class("tab");
         button.add_css_class("circular");
-        button.set_child(Some(&content));
+        // Room for `close`, as wide as it is. Padding of `button` would not
+        // do: a user's gtk.css can replace it, and can make `close` wider.
+        let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let close_width = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        close_width.add_widget(&room);
+        close_width.add_widget(&close);
+        content.set_hexpand(true);
+        let content_and_room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        content_and_room.append(&content);
+        content_and_room.append(&room);
+        button.set_child(Some(&content_and_room));
         button.set_focus_on_click(false);
         button.set_can_focus(false);
         let item = gtk::Overlay::new();
@@ -409,6 +421,7 @@ impl TabButton {
             button,
             close,
             info: Rc::default(),
+            content,
             icons,
             label,
             muted,
