@@ -17,6 +17,7 @@ unless REX_GNOME_BIN names a build to test.
 """
 
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -2952,6 +2953,74 @@ def test_system_colors(h):
         h.start_app()
 
 
+@contextlib.contextmanager
+def user_styles(h, label, css):
+    """Runs the app with a gtk.css of the user, and shows a session in it."""
+    styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
+    os.makedirs(os.path.dirname(styles), exist_ok=True)
+    h.stop_app()
+    try:
+        with open(styles, "w") as file:
+            file.write(css)
+        h.start_app()
+        h.action("select-session", label)
+        h.until("the tab", lambda: h.state()["tab_bounds"])
+        time.sleep(0.3)
+        yield
+    finally:
+        h.stop_app()
+        os.remove(styles)
+        h.start_app()
+
+
+def test_toolbar_height(h):
+    """A gtk.css that makes header bars shorter works on the toolbar, and a long name leaves room for the tabs."""
+    session_id, _ = h.fresh_session("toolbar-height")
+
+    def height():
+        return h.state()["toolbar"]["bounds"][3]
+
+    # libadwaita's own height for a header bar.
+    expect(height() == 46, f"the toolbar is {height()} high, not 46")
+    h.shot("toolbar-default")
+    with user_styles(h, "toolbar-height", """
+            headerbar { min-height: 32px; }
+            headerbar > windowhandle > box { padding: 0 5px; }
+            headerbar button { min-height: 22px; padding: 0 8px; }
+            """):
+        h.shot("toolbar-short")
+        expect(height() == 32, f"the toolbar is {height()} high, not the 32 that gtk.css asks for")
+
+    name = "a session with a name that is much longer than the toolbar has room for"
+    h.action("select-session", "toolbar-height")
+    h.until("the tab", lambda: h.state()["tab_bounds"])
+    h.rex("session", "rename", session_id, name)
+    h.until("the long name", lambda: any(
+        s["label"] == name for host in h.state()["hosts"] for s in host["sessions"]))
+    time.sleep(0.3)
+    h.shot("toolbar-long-name")
+    left, _, width, _ = h.state()["toolbar"]["bounds"]
+    tab = h.state()["tab_bounds"][0][0]
+    expect(tab < left + width / 2, f"a long name leaves the tabs only the room after {tab} of {width}")
+
+
+def test_tab_close_room(h):
+    """The close button of a tab stays clear of the title, also with a gtk.css that sets the padding of buttons."""
+    h.fresh_session("tab-close-room")
+
+    def check(name):
+        h.shot(name)
+        ends = h.state()["toolbar"]["tab_ends"]
+        expect(ends, "no tabs in the toolbar")
+        for content, close in ends:
+            expect(content <= close, f"{name}: the title ends at {content}, and the close button starts at {close}")
+
+    check("tab-close-default")
+    for padding in (0, 8, 16):
+        with user_styles(h, "tab-close-room", f"headerbar button {{ padding: 0 {padding}px; }}"):
+            check(f"tab-close-{padding}")
+
+
 def test_activity(h):
     """A program's status shows on its tab and in Activity."""
     session_id, block_id = h.fresh_session("activity")
@@ -3456,6 +3525,8 @@ TESTS = [
     ("resize", test_resize),
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
+    ("toolbar-height", test_toolbar_height),
+    ("tab-close-room", test_tab_close_room),
     ("activity", test_activity),
     ("remote-control", test_remote_control),
     ("ssh-host", test_ssh_host),

@@ -260,10 +260,17 @@ impl App {
         session_label.add_css_class("session-name");
         let host_label = gtk::Label::new(None);
         host_label.add_css_class("session-host");
-        let session_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // One line, so that the toolbar can be as short as other header bars.
+        let session_text = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_text.set_valign(gtk::Align::Center);
-        session_label.set_xalign(0.0);
-        host_label.set_xalign(0.0);
+        session_label.set_valign(gtk::Align::Baseline);
+        host_label.set_valign(gtk::Align::Baseline);
+        // Long names leave room for the tabs. The host's text can end with
+        // the state of its connection, so its middle goes first.
+        session_label.set_ellipsize(pango::EllipsizeMode::End);
+        session_label.set_max_width_chars(26);
+        host_label.set_ellipsize(pango::EllipsizeMode::Middle);
+        host_label.set_max_width_chars(26);
         session_text.append(&session_label);
         session_text.append(&host_label);
         let session_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -2888,6 +2895,19 @@ impl App {
         bounds
     }
 
+    /// Where the content of each tab of the toolbar ends, and where its
+    /// close button starts, for tests.
+    fn tab_ends(&self) -> Vec<[f32; 2]> {
+        let tabs = self.tab_buttons.borrow();
+        tabs.iter()
+            .filter_map(|tab| {
+                let content = tab.content.compute_bounds(&self.window)?;
+                let close = tab.close.compute_bounds(&self.window)?;
+                Some([content.x() + content.width(), close.x()])
+            })
+            .collect()
+    }
+
     /// Where each tab row of the sidebar is, in the window, for tests.
     fn sidebar_tab_bounds(&self) -> Vec<Value> {
         if !self.split.shows_sidebar() {
@@ -3042,6 +3062,7 @@ impl App {
             "toolbar": {
                 "below": *self.applied_layout.borrow() == "below",
                 "shown": self.content_view.reveals_top_bars(),
+                "tab_ends": self.tab_ends(),
                 "bounds": self.header.compute_bounds(&self.window).map(|bounds| {
                     [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
                 }),
