@@ -800,29 +800,42 @@ def test_palette(h):
 
 
 def test_palette_menu(h):
-    """The palette hangs in the middle of the window as a menu, and a click beside it only closes it."""
+    """The palette hangs from the button that it belongs to, as a menu. A click beside it only closes it."""
     session_id, block_id = h.fresh_session("palette-menu")
     h.do("pane.split.right")
     h.until("two panes", lambda: len(h.blocks(session_id)[0]) == 2 and len(h.state()["panes"]) == 2)
     h.until("the panes to rest", lambda: not h.state()["panes_moving"])
+    search, session, activity = range(3)
 
-    def in_the_middle():
+    def hangs_from(index, at_start=False):
+        """Whether the palette is right under a button, with a side in line with the button's."""
         state = h.state()
-        if not state["palette_bounds"]:
+        palette, button = state["palette_bounds"], state["toolbar"]["menu_buttons"][index]
+        if not state["palette_open"] or not palette or not button:
             return False
-        left = min(pane["bounds"][0] for pane in state["panes"])
-        right = max(pane["bounds"][0] + pane["bounds"][2] for pane in state["panes"])
-        x, _, width, _ = state["palette_bounds"]
-        return abs(x + width / 2 - (left + right) / 2) < 3
+        below = palette[1] - (button[1] + button[3])
+        side = palette[0] - button[0] if at_start else palette[0] + palette[2] - (button[0] + button[2])
+        return -2 <= below <= 16 and abs(side) <= 16
+
+    def click_button(index):
+        state = h.state()
+        x, y, width, height = state["toolbar"]["menu_buttons"][index]
+        left, top = state["surface_offset"]
+        h.click(left + x + width / 2, top + y + height / 2)
+
+    def closed():
+        return not h.state()["palette_open"]
 
     h.do("client.palette.toggle")
-    h.until("the palette to open in the middle", in_the_middle)
+    h.until("the palette to open under the search button", lambda: hangs_from(search))
     top, tall = h.state()["palette_bounds"][1], h.state()["palette_bounds"][3]
 
     # It is as tall as its rows, and stays open as it grows again.
     h.type("split")
     h.until("the palette to be shorter for fewer rows", lambda: h.state()["palette_bounds"][3] < tall - 50)
-    h.key(*["BackSpace"] * 5)
+    h.type("zzz")
+    h.until("no rows", lambda: not h.state()["palette_rows"])
+    h.key(*["BackSpace"] * 8)
     h.until("the palette to be as tall as before", lambda: h.state()["palette_bounds"][3] == tall)
     expect(h.state()["palette_bounds"][1] == top, "the palette moved down or up as it changed size")
 
@@ -831,29 +844,38 @@ def test_palette_menu(h):
     h.type("split pane down")
     h.until("typing after Tab to reach the field", lambda: h.state()["palette_rows"][:1] == ["Split Pane Down"])
 
-    def right_edge():
-        return max(pane["bounds"][0] + pane["bounds"][2] for pane in h.state()["panes"])
-
-    window = h.xdo("search", "--onlyvisible", "--name", "Rex").split()[0]
-    size = dict(line.split("=") for line in h.xdo("getwindowgeometry", "--shell", window).splitlines())
-    edge = right_edge()
-    try:
-        h.xdo("windowsize", window, str(int(size["WIDTH"]) - 200), size["HEIGHT"])
-        h.until("the palette to stay in the middle of a smaller window",
-                lambda: right_edge() < edge - 150 and in_the_middle())
-    finally:
-        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
-    h.until("the palette to be in the middle of the window at its size before",
-            lambda: right_edge() == edge and in_the_middle())
-
     # The click is on the pane that does not have the focus.
     focused = h.pane()["block_id"]
     other = next(pane for pane in h.state()["panes"] if pane["block_id"] != focused)
     x, y, width, height = other["bounds"]
     h.click(x + width / 2, y + height - 20)
-    h.until("a click beside the palette to close it", lambda: not h.state()["palette_open"])
+    h.until("a click beside the palette to close it", closed)
     h.until("the keyboard to return to the terminal", lambda: h.pane()["has_keyboard_focus"])
     expect(h.pane()["block_id"] == focused, "the click that closed the palette went to a pane too")
+
+    # Each button opens its own list, and closes it again.
+    for index, at_start, rows in ((search, False, "Change Session…"), (session, True, "palette-menu"),
+                                  (activity, False, "No processes are reporting activity")):
+        click_button(index)
+        h.until(f"a click on button {index} to open its list", lambda: hangs_from(index, at_start))
+        expect(rows in h.state()["palette_rows"], f"{rows} is not in {h.state()['palette_rows'][:5]}")
+        click_button(index)
+        h.until(f"another click on button {index} to close it", closed)
+
+    # A hidden toolbar shows for as long as the palette hangs from it.
+    behavior = "client.setting.interface.toolbar.auto_hide_toolbar"
+    try:
+        h.do(behavior, {"value": "hidden"})
+        h.until("the toolbar to hide", lambda: not h.state()["toolbar"]["shown"])
+        time.sleep(0.4)
+        h.key("ctrl+shift+p")
+        h.until("the palette to open with the toolbar", lambda: h.state()["toolbar"]["shown"] and hangs_from(search))
+        h.type("split pane down")
+        h.until("typing to reach the field", lambda: h.state()["palette_rows"][:1] == ["Split Pane Down"])
+        h.key("Escape")
+        h.until("the toolbar to hide again", lambda: closed() and not h.state()["toolbar"]["shown"])
+    finally:
+        h.do(behavior, {"value": "always_show"})
 
     h.key("ctrl+shift+k")
     h.until("the session picker to open", lambda: h.state()["palette_open"])
@@ -892,6 +914,21 @@ def test_prompts(h):
     ask("ask fruit")
     h.key("Escape")
     h.until("closing the question to cancel it", lambda: h.inspect(session_id)["label"] == "pick-cancelled")
+
+    # A question stays while the person works in the terminal.
+    ask("ask fruit")
+    h.click(*h.cell(h.pane(block_id), 5, 20))
+    h.until("the click to give the terminal the keyboard", lambda: h.pane(block_id)["has_keyboard_focus"])
+    h.enter("echo still-$((40 + 2))")
+    h.until("the terminal to take keys", lambda: "still-42" in h.text(block_id))
+    expect(h.state()["palette_open"], "a click in the terminal closed the question")
+    x, y, width, _ = h.state()["palette_bounds"]
+    left, top = h.state()["surface_offset"]
+    h.click(left + x + width / 2, top + y + 45)
+    h.type("ban")
+    h.until("the field to take keys again", lambda: h.state()["palette_rows"] == ["Banana"])
+    h.key("Return")
+    h.until("the answer after the work", lambda: h.inspect(session_id)["label"] == "Banana")
 
     # A list that takes several: Return ticks a row, Ctrl+Return sends them.
     ask("ask many")

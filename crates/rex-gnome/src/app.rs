@@ -99,7 +99,8 @@ pub struct App {
     session_label: gtk::Label,
     host_label: gtk::Label,
     host_state_label: gtk::Label,
-    session_button: gtk::Button,
+    pub(crate) session_button: gtk::MenuButton,
+    pub(crate) activity_button: gtk::MenuButton,
     /// The toolbar, and the view that holds it above or below the panes.
     header: adw::HeaderBar,
     content_view: adw::ToolbarView,
@@ -310,7 +311,7 @@ impl App {
         let session_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         session_content.append(&gtk::Image::from_icon_name("rex-session-symbolic"));
         session_content.append(&session_text);
-        let session_button = gtk::Button::new();
+        let session_button = gtk::MenuButton::new();
         session_button.add_css_class("flat");
         session_button.add_css_class("session-button");
         session_button.set_child(Some(&session_content));
@@ -346,7 +347,8 @@ impl App {
         let new_tab_button = gtk::Button::from_icon_name("list-add-symbolic");
         new_tab_button.set_tooltip_text(Some("New Tab"));
         header.pack_end(&new_tab_button);
-        let palette_button = gtk::Button::from_icon_name("system-search-symbolic");
+        let palette_button = gtk::MenuButton::new();
+        palette_button.set_icon_name("system-search-symbolic");
         palette_button.set_tooltip_text(Some("Command Palette…"));
         header.pack_end(&palette_button);
 
@@ -357,7 +359,8 @@ impl App {
         attention_dot.set_valign(gtk::Align::Start);
         attention_dot.set_can_target(false);
         attention_dot.set_visible(false);
-        let activity_button = gtk::Button::from_icon_name("view-reveal-symbolic");
+        let activity_button = gtk::MenuButton::new();
+        activity_button.set_icon_name("view-reveal-symbolic");
         activity_button.set_tooltip_text(Some("Activity"));
         let activity = gtk::Overlay::new();
         activity.set_child(Some(&activity_button));
@@ -411,7 +414,7 @@ impl App {
         pane_color.add_css_class("pane-color");
         pane_color.set_visible(false);
         overlay.add_overlay(&pane_color);
-        let palette = Palette::new(&overlay);
+        let palette = Palette::new(&palette_button);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
@@ -428,6 +431,7 @@ impl App {
             host_label,
             host_state_label,
             session_button: session_button.clone(),
+            activity_button: activity_button.clone(),
             header,
             content_view,
             applied_layout: RefCell::new("above".to_owned()),
@@ -508,10 +512,7 @@ impl App {
             (&new_session_button, "session.new"),
             (&add_host_button, "client.host.add"),
             (&sidebar_button, "client.sidebar.toggle"),
-            (&session_button, "session.switch"),
             (&new_tab_button, "client.tab.new"),
-            (&palette_button, "client.palette.toggle"),
-            (&activity_button, "client.sidebar.activity.toggle"),
         ] {
             let weak = Rc::downgrade(&app);
             button.connect_clicked(move |_| {
@@ -519,6 +520,28 @@ impl App {
                     app.run(action, &Value::Null);
                 }
             });
+        }
+        // These hold the palette. A click fills it first, and an action has
+        // filled it by the time it opens the button's menu.
+        for (button, action) in [
+            (&session_button, "session.switch"),
+            (&palette_button, "client.palette.toggle"),
+            (&activity_button, "client.sidebar.activity.toggle"),
+        ] {
+            let weak = Rc::downgrade(&app);
+            button.set_create_popup_func(move |_| {
+                if let Some(app) = weak.upgrade()
+                    && !app.palette.is_open()
+                {
+                    app.run(action, &Value::Null);
+                }
+            });
+            // A toolbar that hides stays while one of its menus is open.
+            button.connect_active_notify(glib::clone!(
+                #[weak]
+                app,
+                move |_| app.update_toolbar_visibility()
+            ));
         }
 
         app.split.connect_show_sidebar_notify(glib::clone!(
@@ -1171,7 +1194,7 @@ impl App {
     /// Shows the toolbar when the settings say to, or while it is revealed.
     fn update_toolbar_visibility(&self) {
         let always = self.settings.borrow().toolbar_behavior == "always_show";
-        let shown = always || self.toolbar_revealed.get();
+        let shown = always || self.toolbar_revealed.get() || self.palette.is_open();
         self.content_view.set_reveal_top_bars(shown);
         self.content_view.set_reveal_bottom_bars(shown);
     }
@@ -2906,7 +2929,7 @@ impl App {
         // the hints for what it leads to.
         self.hide_key_hints();
         // So does the palette, except for the key that toggles it.
-        if self.palette.is_open() {
+        if self.palette.has_focus() {
             return match self.keymap().lookup(None, std::slice::from_ref(&spelling)) {
                 Lookup::Run(binding) if binding.action == "client.palette.toggle" => {
                     self.run(&binding.action, &binding.args);
@@ -3515,6 +3538,9 @@ impl App {
         state["pane_drop"] = json!(self.layout.drop_rect());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["palette_bounds"] = json!(place(self.palette.card()));
+        // The buttons that the palette hangs from.
+        let buttons = [&self.palette.button, &self.session_button, &self.activity_button];
+        state["toolbar"]["menu_buttons"] = json!(buttons.map(|button| place(button.upcast_ref())));
         state["tabs_cut"] = json!(
             self.tab_buttons
                 .borrow()

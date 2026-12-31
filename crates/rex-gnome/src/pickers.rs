@@ -506,8 +506,7 @@ impl App {
             PathUse::ChangeDirectory => "Go to directory",
             PathUse::Insert => "Insert path",
         };
-        self.palette.open(heading, items);
-        self.palette.set_heading(&shown(&directory));
+        self.palette.with_heading(&shown(&directory)).open(heading, items);
     }
 
     /// A row of the directory picker. A directory row goes into it, and any

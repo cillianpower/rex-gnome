@@ -28,7 +28,9 @@
 - Hold Ctrl+Alt while you drag a floating pane by its header, and a mark shows where it docks.
 - Hold Ctrl+Alt+Shift to move a floating pane from anywhere on it.
 - Floating panes have the style class `floating`. A `gtk.css` can use it.
-- The command palette is a menu now, under the toolbar. It looks like the menus of a right click, and a `gtk.css` that styles menus styles it too. A desktop that blurs what is behind menus does the same for the palette. Tab moves down its list, and Shift+Tab moves up.
+- The command palette is a menu now. It hangs from the search button of the toolbar, the list of sessions from the session button, and Activity from its own button. It looks like the menus of a right click, and a `gtk.css` that styles menus styles it too. A desktop that blurs what is behind menus does the same for the palette. Tab moves down its list, and Shift+Tab moves up.
+- A click beside the palette closes it. A question from a script stays, so you can work in a terminal before you answer. Escape cancels it.
+- A hidden toolbar shows while the palette hangs from it.
 
 ### Sidebar
 

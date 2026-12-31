@@ -297,13 +297,18 @@ impl App {
                 .icon(prompt_icon(&field("icon")))
         };
         let id_of = |item: &Value| item.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let heading = text("title");
         match kind.as_str() {
             "input" => {
                 let reply = reply.clone();
-                self.palette
-                    .prompt_with_row(&title, &text("value"), &text("confirm"), move |answer| {
+                self.palette.question(&heading).prompt_with_row(
+                    &title,
+                    &text("value"),
+                    &text("confirm"),
+                    move |answer| {
                         reply(json!({"text": answer}));
-                    });
+                    },
+                );
             }
             "pick" if flag("multiple") => {
                 let items = items();
@@ -314,15 +319,21 @@ impl App {
                     .collect();
                 let rows = items.iter().map(|item| row(item, Box::new(|| {}))).collect();
                 let reply = reply.clone();
-                self.palette
-                    .open_multiple(&title, &text("value"), rows, checked, &text("confirm"), move |ticked| {
+                self.palette.question(&heading).open_multiple(
+                    &title,
+                    &text("value"),
+                    rows,
+                    checked,
+                    &text("confirm"),
+                    move |ticked| {
                         let chosen: Vec<&str> = ticked
                             .iter()
                             .filter_map(|&index| ids.get(index))
                             .map(String::as_str)
                             .collect();
                         reply(json!({"ids": chosen}));
-                    });
+                    },
+                );
             }
             "pick" => {
                 let rows: Vec<Item> = items()
@@ -340,9 +351,10 @@ impl App {
                         confirm => confirm,
                     };
                     self.palette
+                        .question(&heading)
                         .open_with_create(&title, rows, &label, move |answer| reply(json!({"text": answer})));
                 } else {
-                    self.palette.open(&title, rows);
+                    self.palette.question(&heading).open(&title, rows);
                 }
                 let value = text("value");
                 if !value.is_empty() {
@@ -351,7 +363,6 @@ impl App {
             }
             _ => return refuse("Rex for GNOME doesn't know this kind of question."),
         }
-        self.palette.set_heading(&text("title"));
         // Closing the palette without answering cancels the question.
         self.palette.set_on_dismiss({
             let reply = reply.clone();
@@ -1162,8 +1173,8 @@ impl App {
             Item::new("Restore Default Title", move || set_label(String::new())).only_when_empty()
         };
         self.palette
+            .with_heading("Rename Tab")
             .rename(&current, vec![restore], "Rename Tab to", move |label| set_label(label));
-        self.palette.set_heading("Rename Tab");
     }
 
     pub(crate) fn rename_session(self: &Rc<Self>) {
@@ -1341,6 +1352,7 @@ impl App {
         let host = self.selected().map(|(host, _)| host).or_else(|| self.connected_host());
         let weak = Rc::downgrade(self);
         self.palette
+            .from(&self.session_button, gtk::Align::Start)
             .open_with_create("Filter or create…", items, "New Session", move |label| {
                 if let (Some(app), Some(host)) = (weak.upgrade(), &host) {
                     app.new_session(host, Some(label));
@@ -1539,7 +1551,9 @@ impl App {
         if items.is_empty() {
             items.push(Item::new("No processes are reporting activity", || {}));
         }
-        self.palette.open("Activity", items);
+        self.palette
+            .from(&self.activity_button, gtk::Align::End)
+            .open("Activity", items);
     }
 }
 

@@ -9,10 +9,6 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-/// How far below the top of the window the palette opens, clear of the
-/// toolbar.
-const TOP: i32 = 44;
-
 /// One row of the palette.
 #[derive(Clone)]
 pub struct Item {
@@ -115,6 +111,13 @@ struct State {
     /// Whether Ctrl+J and Ctrl+K move through the list. Otherwise Ctrl+K
     /// deletes to the end of the line.
     no_vim_keys: bool,
+    /// What the next opening asks, above the field.
+    heading: String,
+    /// Whether the next opening is a question from a script.
+    question: bool,
+    /// The button that the next opening hangs from, and the side of it that
+    /// the menu lines up with.
+    from: Option<(gtk::MenuButton, gtk::Align)>,
 }
 
 #[derive(Clone)]
@@ -123,6 +126,9 @@ pub struct Palette {
     /// person's own `gtk.css` and on a desktop that blurs what is behind
     /// menus too.
     popover: gtk::Popover,
+    /// The button that the palette hangs from, unless an opening has one of
+    /// its own.
+    pub button: gtk::MenuButton,
     card: gtk::Box,
     heading: gtk::Label,
     entry: gtk::Entry,
@@ -144,9 +150,8 @@ fn matches(text: &str, query: &str) -> bool {
 }
 
 impl Palette {
-    /// Makes the palette of a window. `overlay` has all of the window's
-    /// content.
-    pub fn new(overlay: &gtk::Overlay) -> Self {
+    /// Makes the palette of a window, for a button of its toolbar.
+    pub fn new(button: &gtk::MenuButton) -> Self {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("palette");
 
@@ -167,8 +172,16 @@ impl Palette {
         list.add_css_class("palette-list");
         list.set_selection_mode(gtk::SelectionMode::Browse);
         list.set_activate_on_single_click(true);
+        list.set_placeholder(Some(&{
+            let none = gtk::Label::new(Some("No Results"));
+            none.add_css_class("dim-label");
+            none
+        }));
         let scroller = gtk::ScrolledWindow::new();
-        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        // GTK closes a popover that has less room than its content needs. So
+        // no row may need more than the ones that were there at first.
+        scroller.set_policy(gtk::PolicyType::External, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_width(true);
         scroller.set_propagate_natural_height(true);
         scroller.set_max_content_height(420);
         scroller.set_child(Some(&list));
@@ -183,38 +196,11 @@ impl Palette {
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
         popover.set_has_arrow(false);
-        popover.set_position(gtk::PositionType::Bottom);
-        // A menu that hides itself needs a key press or a click to open. A
-        // script's question opens without one, and the desktop would close it.
-        popover.set_autohide(false);
-        // GTK closes a menu whose content needs more room than the menu has at
-        // that moment, as when a heading appears. This content can always be
-        // cut off, until the menu has grown.
-        let fit = gtk::ScrolledWindow::new();
-        fit.set_policy(gtk::PolicyType::External, gtk::PolicyType::External);
-        fit.set_propagate_natural_width(true);
-        fit.set_propagate_natural_height(true);
-        fit.set_child(Some(&card));
-        popover.set_child(Some(&fit));
-        // The menu hangs from this, and GTK moves the two together when the
-        // window changes size.
-        let anchor = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        anchor.set_can_target(false);
-        // GTK takes a widget without a size to be in the corner.
-        anchor.set_size_request(1, 1);
-        anchor.set_halign(gtk::Align::Center);
-        anchor.set_valign(gtk::Align::Start);
-        anchor.set_margin_top(TOP);
-        overlay.add_overlay(&anchor);
-        popover.set_parent(&anchor);
-        anchor.connect_destroy(glib::clone!(
-            #[weak]
-            popover,
-            move |_| popover.unparent()
-        ));
+        popover.set_child(Some(&card));
 
         let palette = Self {
             popover,
+            button: button.clone(),
             card,
             heading,
             entry,
@@ -223,27 +209,12 @@ impl Palette {
             footer,
             state: Rc::new(RefCell::new(State::default())),
         };
-        palette.connect(overlay);
+        palette.connect();
         palette
     }
 
-    fn connect(&self, overlay: &gtk::Overlay) {
-        // A click beside a menu closes it, and does nothing else.
-        let outside = gtk::GestureClick::new();
-        outside.set_button(0);
-        outside.set_propagation_phase(gtk::PropagationPhase::Capture);
-        outside.connect_pressed(glib::clone!(
-            #[strong(rename_to = palette)]
-            self,
-            move |gesture, _, _, _| {
-                if palette.is_open() {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    palette.close();
-                }
-            }
-        ));
-        overlay.add_controller(outside);
-        // The desktop can close a menu too.
+    fn connect(&self) {
+        // A click beside the menu closes it, and so can the desktop.
         self.popover.connect_closed(glib::clone!(
             #[strong(rename_to = palette)]
             self,
@@ -333,6 +304,13 @@ impl Palette {
         self.state.borrow().open
     }
 
+    /// Whether the keys go to the palette. A question can stay open while a
+    /// person works in a terminal.
+    pub fn has_focus(&self) -> bool {
+        let focus = self.popover.root().and_then(|root| root.focus());
+        self.is_open() && focus.is_some_and(|widget| widget.is_ancestor(&self.popover))
+    }
+
     /// The menu, which has keys of its own.
     pub fn menu(&self) -> &gtk::Popover {
         &self.popover
@@ -355,7 +333,7 @@ impl Palette {
 
     /// Opens the palette over a list of choices.
     pub fn open(&self, placeholder: &str, items: Vec<Item>) {
-        self.show(placeholder, "", items, None, "");
+        self.show(placeholder, "", items, None, "", |_| {});
     }
 
     /// Opens the palette over a list, with a last row that makes something
@@ -367,7 +345,7 @@ impl Palette {
         create_label: &str,
         create: impl Fn(String) + 'static,
     ) {
-        self.show(placeholder, "", items, Some(Rc::new(create)), create_label);
+        self.show(placeholder, "", items, Some(Rc::new(create)), create_label, |_| {});
     }
 
     /// Opens the palette over a list where Return ticks a row and
@@ -384,22 +362,22 @@ impl Palette {
     ) {
         let mut checked = checked;
         checked.resize(items.len(), false);
-        self.show(placeholder, initial, items, None, "");
-        self.state.borrow_mut().multiple = Some(Multiple {
-            checked,
-            label: label.to_owned(),
-            confirm: Rc::new(confirm),
+        self.show(placeholder, initial, items, None, "", |state| {
+            state.multiple = Some(Multiple {
+                checked,
+                label: label.to_owned(),
+                confirm: Rc::new(confirm),
+            });
         });
-        self.refilter();
     }
 
     /// Asks for a new name for something. The field starts empty, with the
     /// current name as its hint. `items` are rows to choose in place of
     /// typing, such as one that restores a default name.
     pub fn rename(&self, current: &str, items: Vec<Item>, label: &str, submit: impl Fn(String) + 'static) {
-        self.show(current, "", items, Some(Rc::new(submit)), label);
-        self.state.borrow_mut().submit_needs_text = true;
-        self.refilter();
+        self.show(current, "", items, Some(Rc::new(submit)), label, |state| {
+            state.submit_needs_text = true;
+        });
     }
 
     /// Asks for one line of text, with a row that sends it. The row reads
@@ -412,15 +390,29 @@ impl Palette {
             Vec::new(),
             Some(Rc::new(submit)),
             if fixed { label } else { "Use" },
+            |state| state.submit_fixed = fixed,
         );
-        self.state.borrow_mut().submit_fixed = fixed;
-        self.refilter();
     }
 
-    /// Shows what is being asked above the field, until the palette closes.
-    pub fn set_heading(&self, heading: &str) {
-        self.heading.set_text(heading);
-        self.heading.set_visible(!heading.is_empty());
+    /// Shows what is being asked above the field, the next time that the
+    /// palette opens.
+    pub fn with_heading(&self, heading: &str) -> &Self {
+        heading.clone_into(&mut self.state.borrow_mut().heading);
+        self
+    }
+
+    /// Makes the next opening a question from a script. It stays until it has
+    /// an answer or Escape, so a click in a terminal does not cancel it.
+    pub fn question(&self, heading: &str) -> &Self {
+        self.state.borrow_mut().question = true;
+        self.with_heading(heading)
+    }
+
+    /// Hangs the palette from another button, the next time that it opens.
+    /// `side` is the side of the button that the menu lines up with.
+    pub fn from(&self, button: &gtk::MenuButton, side: gtk::Align) -> &Self {
+        self.state.borrow_mut().from = Some((button.clone(), side));
+        self
     }
 
     /// Sets whether Ctrl+J and Ctrl+K move through the list.
@@ -457,16 +449,34 @@ impl Palette {
 
     /// Asks for one line of text.
     pub fn prompt(&self, placeholder: &str, initial: &str, submit: impl Fn(String) + 'static) {
-        self.show(placeholder, initial, Vec::new(), Some(Rc::new(submit)), "");
+        self.show(placeholder, initial, Vec::new(), Some(Rc::new(submit)), "", |_| {});
     }
 
-    fn show(&self, placeholder: &str, initial: &str, items: Vec<Item>, submit: Option<Submit>, submit_label: &str) {
+    /// Opens the palette. `adjust` sets the rest of the state.
+    fn show(
+        &self,
+        placeholder: &str,
+        initial: &str,
+        items: Vec<Item>,
+        submit: Option<Submit>,
+        submit_label: &str,
+        adjust: impl FnOnce(&mut State),
+    ) {
+        let (heading, question, from) = {
+            let mut state = self.state.borrow_mut();
+            (
+                std::mem::take(&mut state.heading),
+                std::mem::take(&mut state.question),
+                state.from.take(),
+            )
+        };
         // A palette that is open over another one replaces it.
-        let dismissed = self.state.borrow_mut().on_dismiss.take();
-        if let Some(dismissed) = dismissed {
-            dismissed();
-        }
-        self.set_heading("");
+        self.close();
+        // What is there stays there until the palette closes, because GTK
+        // closes a popover that needs more room than it has.
+        self.heading.set_text(&heading);
+        self.heading.set_visible(!heading.is_empty());
+        self.scroller.set_visible(!items.is_empty() || !submit_label.is_empty());
         {
             let mut state = self.state.borrow_mut();
             state.items = items;
@@ -475,14 +485,45 @@ impl Palette {
             state.submit_fixed = false;
             state.submit_needs_text = false;
             state.multiple = None;
+            adjust(&mut state);
+            let hints = state.multiple.is_some() || state.items.iter().any(|item| item.alternate.is_some());
+            self.footer.set_visible(hints);
         }
         self.entry.set_placeholder_text(Some(placeholder));
         self.entry.set_text(initial);
-        self.state.borrow_mut().open = true;
         self.refilter();
-        self.popover.popup();
+        self.state.borrow_mut().open = true;
+        let (button, side) = from.unwrap_or_else(|| (self.button.clone(), gtk::Align::End));
+        // GNOME refuses a menu that closes by itself when no key or click in
+        // this window asked for it, as when a script opens it.
+        let active = button
+            .root()
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|window| window.is_active());
+        self.popover.set_autohide(active && !question);
+        // After a click, the button shows the menu once this returns.
+        let clicked = button.is_active();
+        self.hang_from(&button, side);
+        if !clicked && button.is_mapped() && !self.popover.is_mapped() {
+            // GTK does not say that a menu closed when it never showed.
+            self.close();
+            return;
+        }
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
+    }
+
+    /// Opens the menu of a button, with the palette in it.
+    fn hang_from(&self, button: &gtk::MenuButton, side: gtk::Align) {
+        self.popover.set_halign(side);
+        let before = self.popover.parent().and_downcast::<gtk::MenuButton>();
+        if before.as_ref() != Some(button) {
+            if let Some(before) = before {
+                before.set_popover(None::<&gtk::Popover>);
+            }
+            button.set_popover(Some(&self.popover));
+        }
+        button.popup();
     }
 
     pub fn close(&self) {
@@ -490,7 +531,6 @@ impl Palette {
             return;
         }
         self.popover.popdown();
-        self.set_heading("");
         let (on_close, on_dismiss) = {
             let mut state = self.state.borrow_mut();
             state.items.clear();
@@ -568,10 +608,8 @@ impl Palette {
             None => String::new(),
         };
         drop(state);
-        self.footer.set_visible(!footer.is_empty());
         self.footer.set_text(&footer);
 
-        self.scroller.set_visible(self.list.row_at_index(0).is_some());
         let row = self.list.row_at_index(selected).or_else(|| self.list.row_at_index(0));
         if let Some(row) = row {
             self.list.select_row(Some(&row));
