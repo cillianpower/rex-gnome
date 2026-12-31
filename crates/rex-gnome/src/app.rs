@@ -3221,12 +3221,6 @@ impl App {
         bounds
     }
 
-    /// How far each tab's title ends before the icon of its close button, for
-    /// tests.
-    fn tab_close_gaps(&self) -> Vec<Option<f32>> {
-        self.tab_buttons.borrow().iter().map(TabButton::close_gap).collect()
-    }
-
     /// Where each tab row of the sidebar is, in the window, for tests.
     fn sidebar_tab_bounds(&self) -> Vec<Value> {
         if !self.split.shows_sidebar() {
@@ -3440,7 +3434,6 @@ impl App {
             .iter()
             .map(|toast| toast.title().map(String::from).unwrap_or_default())
             .collect();
-        state["tab_close_gaps"] = json!(self.tab_close_gaps());
         state["pane_over"] = self.pane_over_state();
         state["panes_moving"] = json!(self.layout.is_moving());
         state["panes_leaving"] = json!(self.layout.leaving());

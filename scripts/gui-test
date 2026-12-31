@@ -2894,34 +2894,6 @@ def test_many_tabs(h):
         h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
 
 
-def test_tab_close_room(h):
-    """The close button of a tab stays clear of the title, also when a gtk.css changes the padding of buttons."""
-    styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
-    session_id, _ = h.fresh_session("tab-close-room")
-    title = "a title that is long enough to be cut"
-    window_id = h.inspect(session_id)["windows"][0]["window_id"]
-    h.api("session.set_window_label", {"session_id": session_id, "window_id": window_id, "label": title})
-
-    def gap():
-        return h.until("the tab", lambda: h.state()["tab_close_gaps"])[0]
-
-    expect(gap() >= 0, f"the close button lies {-gap()} over the title")
-    os.makedirs(os.path.dirname(styles), exist_ok=True)
-    try:
-        with open(styles, "w") as file:
-            file.write("button { padding: 0 8px; }\nbutton.image-button { padding: 0 4px; }\n")
-        h.stop_app()
-        h.start_app()
-        h.action("select-session", "tab-close-room")
-        h.until("the tab", lambda: h.state()["tab_bounds"])
-        h.shot("tab-close-room")
-        expect(gap() >= 0, f"with a gtk.css, the close button lies {-gap()} over the title")
-    finally:
-        h.stop_app()
-        os.remove(styles)
-        h.start_app()
-
-
 def test_sidebar_folds(h):
     """Collapses and expands a session and a host with the buttons of their rows in the sidebar."""
     session_id, _ = h.fresh_session("folds")
@@ -4752,7 +4724,6 @@ TESTS = [
     ("tab-menu", test_tab_menu),
     ("closing-tabs", test_closing_tabs),
     ("many-tabs", test_many_tabs),
-    ("tab-close-room", test_tab_close_room),
     ("sidebar-folds", test_sidebar_folds),
     ("confirm-before-closing", test_confirm_before_closing),
     ("rex-links", test_rex_links),

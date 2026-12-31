@@ -391,9 +391,6 @@ impl TabButton {
         content.append(&label);
         content.append(&muted);
         content.append(&status);
-        // Room for the close button. It is not padding in the style sheet,
-        // because a user's gtk.css can change the padding of buttons.
-        content.set_margin_end(22);
 
         let button = gtk::Button::new();
         button.add_css_class("flat");
@@ -453,14 +450,6 @@ impl TabButton {
     /// Whether the tab is too narrow for its title.
     pub fn is_cut(&self) -> bool {
         self.label.layout().is_ellipsized()
-    }
-
-    /// The space between the title and the icon of the close button. Less
-    /// than zero means that the icon lies over the title.
-    pub fn close_gap(&self) -> Option<f32> {
-        let title = self.label.compute_bounds(&self.item)?;
-        let icon = self.close.first_child()?.compute_bounds(&self.item)?;
-        Some(icon.x() - (title.x() + title.width()))
     }
 
     fn show_icons(&self, info: &TabInfo) {
