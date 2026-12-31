@@ -2974,8 +2974,8 @@ def user_styles(h, label, css):
 
 
 def test_toolbar_height(h):
-    """A gtk.css that makes header bars shorter works on the toolbar, and a long name leaves room for the tabs."""
-    session_id, _ = h.fresh_session("toolbar-height")
+    """A gtk.css that makes header bars shorter works on the toolbar."""
+    h.fresh_session("toolbar-height")
 
     def height():
         return h.state()["toolbar"]["bounds"][3]
@@ -2991,17 +2991,47 @@ def test_toolbar_height(h):
         h.shot("toolbar-short")
         expect(height() == 32, f"the toolbar is {height()} high, not the 32 that gtk.css asks for")
 
-    name = "a session with a name that is much longer than the toolbar has room for"
-    h.action("select-session", "toolbar-height")
-    h.until("the tab", lambda: h.state()["tab_bounds"])
-    h.rex("session", "rename", session_id, name)
-    h.until("the long name", lambda: any(
-        s["label"] == name for host in h.state()["hosts"] for s in host["sessions"]))
-    time.sleep(0.3)
-    h.shot("toolbar-long-name")
-    left, _, width, _ = h.state()["toolbar"]["bounds"]
-    tab = h.state()["tab_bounds"][0][0]
-    expect(tab < left + width / 2, f"a long name leaves the tabs only the room after {tab} of {width}")
+
+def test_session_button(h):
+    """The session button shows the session and its host on one line, and shortens them before the tabs lose their room."""
+    session = "a session with a name that is much longer than the toolbar has room for"
+    host = "a-host-with-a-name-that-is-also-much-too-long.example"
+    socket = os.path.join(h.dir, "long.sock")
+    h.focus_window()
+    window = h.xdo("getwindowfocus")
+    size = dict(line.split("=") for line in h.xdo("getwindowgeometry", "--shell", window).splitlines())
+    h.start_server("long-server", socket, "long-state")
+    h.rex("new", session, "--", *SHELL, socket=socket)
+    host_id = h.api("hosts.put", {"host": {"label": host, "endpoints": [f"unix://{socket}"]}})["host"]["id"]
+
+    def toolbar():
+        return h.state()["toolbar"]
+
+    try:
+        h.until("the app to learn of the session",
+                lambda: any(s["label"] == session for item in h.state()["hosts"] for s in item["sessions"]))
+        h.action("select-session", session)
+        h.until("the full names in the tooltip",
+                lambda: toolbar()["session_tooltip"] == f"{session}\n{host}\nChange Session…")
+        for width in (int(size["WIDTH"]), 700):
+            h.xdo("windowsize", window, str(width), size["HEIGHT"])
+            h.until(f"the window to be {width} wide",
+                    lambda: abs(toolbar()["bounds"][2] + 2 * h.state()["surface_offset"][0] - width) <= 2)
+            time.sleep(0.3)
+            h.shot(f"session-button-{width}")
+            bar = toolbar()
+            name, beside = bar["session_name"], bar["session_host"]
+            expect(name[0] + name[2] <= beside[0], f"the host at {beside} is not beside the name at {name}")
+            expect(name[1] < beside[1] + beside[3] / 2 < name[1] + name[3], "the host is not on the line of the name")
+            expect(bar["tabs_width"] >= 160, f"in a window {width} wide, the tabs have {bar['tabs_width']}")
+        h.stop("long-server")
+        h.until("the state of the host in the tooltip", lambda: "· " in toolbar()["session_tooltip"])
+        h.shot("session-button-offline")
+    finally:
+        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
+        h.api("hosts.remove", {"id": host_id})
+        h.stop("long-server")
+    h.until("the host to go", lambda: len(h.state()["hosts"]) == 1)
 
 
 def test_tab_close_room(h):
@@ -3526,6 +3556,7 @@ TESTS = [
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
     ("toolbar-height", test_toolbar_height),
+    ("session-button", test_session_button),
     ("tab-close-room", test_tab_close_room),
     ("activity", test_activity),
     ("remote-control", test_remote_control),

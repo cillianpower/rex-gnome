@@ -96,6 +96,7 @@ pub struct App {
     pane_color: gtk::Box,
     session_label: gtk::Label,
     host_label: gtk::Label,
+    session_button: gtk::Button,
     /// The toolbar, and the view that holds it above or below the panes.
     header: adw::HeaderBar,
     content_view: adw::ToolbarView,
@@ -280,7 +281,6 @@ impl App {
         session_button.add_css_class("flat");
         session_button.add_css_class("session-button");
         session_button.set_child(Some(&session_content));
-        session_button.set_tooltip_text(Some("Change Session…"));
         header.pack_start(&session_button);
 
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -291,12 +291,16 @@ impl App {
         let tab_scroller = gtk::ScrolledWindow::new();
         tab_scroller.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
         tab_scroller.set_hexpand(true);
+        // In a narrow window, the names on the session button give way first.
+        tab_scroller.set_min_content_width(160);
         tab_scroller.set_child(Some(&tabs));
         let title = gtk::Label::new(None);
         title.add_css_class("heading");
         title.set_ellipsize(pango::EllipsizeMode::End);
         let center = gtk::Stack::new();
         center.set_hexpand(true);
+        // The title needs no more room than it has when the tabs are hidden.
+        center.set_hhomogeneous(false);
         center.add_named(&tab_scroller, Some("tabs"));
         center.add_named(&title, Some("title"));
         header.set_title_widget(Some(&center));
@@ -383,6 +387,7 @@ impl App {
             pane_color,
             session_label,
             host_label,
+            session_button: session_button.clone(),
             header,
             content_view,
             applied_layout: RefCell::new("above".to_owned()),
@@ -1927,11 +1932,26 @@ impl App {
         row.add_controller(click);
     }
 
+    /// Shows a session and its host on the session button. The button can
+    /// shorten them, so its tooltip has them in full.
+    fn show_session_name(&self, session: &str, host: &str) {
+        self.session_label.set_text(session);
+        self.host_label.set_text(host);
+        self.host_label.set_visible(!host.is_empty());
+        let tooltip = if host.is_empty() {
+            "Change Session…".to_owned()
+        } else {
+            format!("{session}\n{host}\nChange Session…")
+        };
+        if self.session_button.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+            self.session_button.set_tooltip_text(Some(&tooltip));
+        }
+    }
+
     fn refresh_toolbar(self: &Rc<Self>) {
         let Some((host, session_id)) = self.selected() else {
             self.show_tabs(&[]);
-            self.session_label.set_text("No Session");
-            self.host_label.set_text("");
+            self.show_session_name("No Session", "");
             self.title.set_text("");
             self.tabs.set_visible(false);
             self.window.set_title(Some("Rex"));
@@ -1942,12 +1962,12 @@ impl App {
             ConnectionState::Connecting => format!("{} · Connecting…", host.label()),
             ConnectionState::Disconnected(_) => format!("{} · Offline", host.label()),
         };
-        self.host_label.set_text(&host_text);
         let Some(session) = host.session(&session_id) else {
+            self.show_session_name(&self.session_label.text(), &host_text);
             self.show_tabs(&[]);
             return;
         };
-        self.session_label.set_text(&session.label);
+        self.show_session_name(&session.label, &host_text);
         if self.quick_terminal.get() {
             self.window.set_title(Some("Quick Terminal"));
         } else {
@@ -2895,6 +2915,12 @@ impl App {
         bounds
     }
 
+    /// Where a widget is in the window, without the shadow around it.
+    fn bounds_in_window(&self, widget: &impl IsA<gtk::Widget>) -> Option<[f32; 4]> {
+        let bounds = widget.compute_bounds(&self.window)?;
+        Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
+    }
+
     /// Where the content of each tab of the toolbar ends, and where its
     /// close button starts, for tests.
     fn tab_ends(&self) -> Vec<[f32; 2]> {
@@ -3063,9 +3089,11 @@ impl App {
                 "below": *self.applied_layout.borrow() == "below",
                 "shown": self.content_view.reveals_top_bars(),
                 "tab_ends": self.tab_ends(),
-                "bounds": self.header.compute_bounds(&self.window).map(|bounds| {
-                    [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
-                }),
+                "tabs_width": self.tabs.ancestor(gtk::ScrolledWindow::static_type()).map(|tabs| tabs.width()),
+                "session_tooltip": self.session_button.tooltip_text().map(|text| text.to_string()),
+                "session_name": self.bounds_in_window(&self.session_label),
+                "session_host": self.bounds_in_window(&self.host_label),
+                "bounds": self.bounds_in_window(&self.header),
             },
             // Where the window's content starts on its surface, which is
             // larger by the shadow around the window.
