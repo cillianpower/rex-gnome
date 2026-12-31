@@ -107,6 +107,7 @@ const SECTIONS: &[Section] = &[
                 description: "",
                 entries: &[
                     Setting("interface.toolbar.layout"),
+                    Setting("interface.toolbar.size"),
                     Setting("interface.toolbar.auto_hide_toolbar"),
                 ],
             },

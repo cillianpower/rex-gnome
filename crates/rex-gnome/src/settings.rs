@@ -111,6 +111,8 @@ pub struct Settings {
     /// Where the tabs are: `above` or `below` the panes, or in a sidebar on
     /// the `left` or `right`.
     pub toolbar_layout: String,
+    /// How high the toolbar is: `automatic`, `comfortable`, or `compact`.
+    pub toolbar_size: String,
     /// When the toolbar shows: `always_show`, `on_hover`, or `hidden`.
     pub toolbar_behavior: String,
     /// Whether the tabs share the whole width of the toolbar.
@@ -277,6 +279,7 @@ impl Default for Settings {
             force_palette: false,
             bold_bright: "off".to_owned(),
             toolbar_layout: "above".to_owned(),
+            toolbar_size: "automatic".to_owned(),
             toolbar_behavior: "always_show".to_owned(),
             tabs_fill: false,
             tab_icon_color: "always".to_owned(),
@@ -627,6 +630,19 @@ pub static DEFS: &[SettingDef] = &[
             ("left", "Left"),
             ("right", "Right"),
             ("below", "Below")
+        ]
+    ),
+    choice!(
+        "interface.toolbar.size",
+        "Toolbar Size",
+        "Automatic is compact when the desktop puts no buttons in title bars.",
+        INTERFACE,
+        "toolbar-size",
+        toolbar_size,
+        &[
+            ("automatic", "Automatic"),
+            ("comfortable", "Comfortable"),
+            ("compact", "Compact")
         ]
     ),
     choice!(
@@ -1675,6 +1691,7 @@ mod tests {
             smooth_scrolling: false,
             close_empty_sessions: false,
             toolbar_layout: "right".to_owned(),
+            toolbar_size: "compact".to_owned(),
             tab_icon_count: 5.0,
             default_folder: "~/code".to_owned(),
             ..Settings::default()

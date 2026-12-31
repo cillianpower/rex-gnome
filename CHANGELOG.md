@@ -37,6 +37,7 @@
 
 - A title of up to 12 characters stays whole when the tabs do not fit. The active tab stays in view when the tabs before it get wider.
 - The tabs use all of the free room in the toolbar. The active tab scrolls into view when the tabs do not fit. A long session name is cut, so it leaves room for the tabs.
+- The toolbar is 30 high in place of 46 when the desktop puts no buttons in title bars. The sidebar's top bar follows. This is so on niri and Sway when GNOME's `button-layout` is `:`. The new setting Toolbar Size, in Settings > Interface, also has Comfortable and Compact, for a toolbar that is the same on each desktop.
 - The session button shows the host beside the session's name, not under it. The toolbar is now 46 high, as in other GNOME apps, and a `gtk.css` that makes header bars shorter works on it.
 
 ### Tabs

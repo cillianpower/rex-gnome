@@ -11,6 +11,50 @@ window.rex-window overlay-split-view .sidebar-pane {
   color: @text@;
 }
 
+/* Bars that are no title bars, for a desktop with no buttons in them. */
+
+window.rex-window.compact-bars headerbar {
+  min-height: 30px;
+}
+
+window.rex-window.compact-bars headerbar > windowhandle > box {
+  padding: 0 4px;
+}
+
+window.rex-window.compact-bars headerbar button {
+  min-height: 26px;
+  min-width: 26px;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+window.rex-window.compact-bars headerbar windowcontrols button {
+  min-width: 26px;
+}
+
+window.rex-window.compact-bars headerbar windowcontrols button > image {
+  padding: 2px;
+}
+
+window.rex-window.compact-bars headerbar entry {
+  min-height: 24px;
+}
+
+window.rex-window.compact-bars .tab-tray {
+  padding: 0;
+}
+
+window.rex-window.compact-bars .tab-tray button.tab {
+  min-height: 26px;
+}
+
+window.rex-window.compact-bars .tab-tray .tab-item button:not(.tab) {
+  min-height: 20px;
+  min-width: 20px;
+}
+
 /* The toolbar: session switcher, then tabs as pills in a tray. */
 
 .session-button {

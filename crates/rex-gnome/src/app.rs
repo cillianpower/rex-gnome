@@ -216,6 +216,16 @@ pub struct App {
     pub(crate) shortcut_rows: RefCell<Vec<crate::preferences::ShortcutRow>>,
 }
 
+/// Whether the desktop puts buttons in title bars. Tiling desktops often
+/// don't.
+fn has_window_buttons(window: &adw::ApplicationWindow) -> bool {
+    window.settings().gtk_decoration_layout().is_none_or(|layout| {
+        layout
+            .split([':', ','])
+            .any(|button| ["minimize", "maximize", "close"].contains(&button.trim()))
+    })
+}
+
 impl App {
     pub fn new(application: &adw::Application) -> Rc<Self> {
         let window = adw::ApplicationWindow::new(application);
@@ -515,6 +525,15 @@ impl App {
         ));
 
         app.connect_sidebar_edge();
+
+        app.window.settings().connect_gtk_decoration_layout_notify(glib::clone!(
+            #[weak]
+            app,
+            move |_| {
+                let size = app.settings.borrow().toolbar_size.clone();
+                app.fit_toolbar(&size);
+            }
+        ));
 
         // A toolbar that shows on hover comes when the pointer reaches the
         // edge of the window it is at, and goes when the pointer leaves it.
@@ -973,6 +992,7 @@ impl App {
                 self.show_sidebar(layout == "left" || layout == "right");
             }
         }
+        self.fit_toolbar(&settings.toolbar_size);
         self.split.set_max_sidebar_width(settings.sidebar_width);
         let swipe = settings.sidebar_swipe != "off";
         self.split.set_enable_show_gesture(swipe);
@@ -1004,6 +1024,22 @@ impl App {
         };
         self.chips.set_halign(horizontal);
         self.chips.set_valign(vertical);
+    }
+
+    /// Sets how high the toolbar and the sidebar's top bar are.
+    fn fit_toolbar(&self, size: &str) {
+        let compact = match size {
+            "compact" => true,
+            "comfortable" => false,
+            // Without the window's buttons it is no title bar, so it needs
+            // no title bar's height.
+            _ => !has_window_buttons(&self.window),
+        };
+        if compact {
+            self.window.add_css_class("compact-bars");
+        } else {
+            self.window.remove_css_class("compact-bars");
+        }
     }
 
     /// Shows or hides the sidebar, which slides if the settings want motion.
