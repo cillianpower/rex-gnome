@@ -56,6 +56,16 @@ impl Glide {
         }
     }
 
+    /// Runs on at `speed`, in rows a second, and stops anywhere. A program
+    /// that is scrolled has no place between two rows.
+    pub fn run_on(speed: f64) -> Self {
+        Self {
+            left: speed * COAST_TIME,
+            time: COAST_TIME,
+            last: None,
+        }
+    }
+
     pub fn is_coasting(&self) -> bool {
         self.time == COAST_TIME
     }
@@ -125,6 +135,13 @@ mod tests {
         assert!(glide.is_coasting());
         // A quarter of 50 rows, and on to the nearest whole one.
         assert!((0.3 + run(glide).0 - 13.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_program_runs_on_as_far_as_the_history() {
+        let (moved, frames) = run(Glide::run_on(-48.0));
+        assert!((moved + 12.0).abs() < 1e-9);
+        assert_eq!(frames, run(Glide::coast(0.0, -48.0)).1);
     }
 
     #[test]

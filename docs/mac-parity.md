@@ -37,7 +37,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Tab title | The window's label, or the program and directory when the label is the default. | Same. |
 | Rename | In the palette, with a row that restores the default title. | Same. |
 | Ownership | The app in use owns the blocks on screen, which sets their size and colors. | Claims the visible blocks when the window becomes active. |
-| Wheel | Scrolls the history, or goes to a program that tracks the mouse. | Same, and sends arrow keys to a full-screen program that doesn't. |
+| Wheel | Scrolls the history, or goes to a program that tracks the mouse. | Same, and sends arrow keys to a full-screen program that doesn't. A flick on a touchpad runs on in all three. |
 | Status | Tabs show a working dot, a progress pie, and needs-attention dots and messages. Each status has its own choice of tab mark, notification, badge, and sound. | A spinner for working, a pie when the program says how far along it is, and a symbol each for a permission, a question, a sign-in, done, and an error. The message is in the tab's tooltip. Each status has its own choice of tab mark, notification, and sound. |
 | Activity | A list of the programs that report a status, by session or by priority. In a sidebar layout it takes the place of the list. | Same, with a dot on its button when a program is blocked or failed. |
 | Questions from scripts | `rex.ui.input` and `rex.ui.pick`, with icons, several choices, and typed text. | Same. Return ticks a row, and Ctrl+Return sends the ticked rows. |

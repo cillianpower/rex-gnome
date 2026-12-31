@@ -1104,7 +1104,7 @@ impl Row<'_> {
 }
 
 /// How a cell takes part in a wide character.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wide {
     Narrow,
     /// The first half of a character two cells wide.
@@ -1115,7 +1115,7 @@ pub enum Wide {
     SpacerHead,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Underline {
     None,
     Single,
@@ -1127,7 +1127,7 @@ pub enum Underline {
 
 /// A cell's text attributes. Colors come from [`Cell::foreground`] and
 /// [`Cell::background`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
@@ -1143,7 +1143,7 @@ pub struct Style {
 }
 
 /// A color as a style names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StyleColor {
     Palette(u8),
     Rgb(Rgb),

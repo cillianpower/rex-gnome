@@ -4535,11 +4535,16 @@ def test_touchpad(h):
         touchpad.move(x + width / 2, y + height / 2, 1280, 800)
         time.sleep(0.2)
         # The view follows the fingers, and stops between rows with them.
+        shaped = h.pane(block_id)["frames"]["shaped"]
         for _ in range(10):
             touchpad.scroll(-pane["cell_height"] / 10)
             time.sleep(0.02)
         # The protocol rounds the pixels, so the place is not exact.
         part = rest()
+        # Only the three rows that came into view, and the prompt's row.
+        shaped = h.pane(block_id)["frames"]["shaped"] - shaped
+        if shaped > 8:
+            raise Failure(f"{shaped} rows had their text shaped anew for three new ones")
         if abs(part - (bottom - 2.5)) > 0.05:
             raise Failure(f"the fingers moved the view by {bottom - part} rows, not 2.5")
         h.shot("touchpad")
@@ -4564,6 +4569,83 @@ def test_touchpad(h):
             time.sleep(0.005)
         touchpad.lift()
         h.until("the live screen to be the end", lambda: h.pane(block_id)["at_bottom"] and first_row() == bottom)
+
+
+def test_touchpad_programs(h):
+    """A full-screen program gets a step for each row that the fingers move, and a flick runs on."""
+    with wayland_app(h, "touchpad-programs") as (display, session_id, block_id):
+        def swipe(pixels, count):
+            for _ in range(count):
+                touchpad.scroll(pixels)
+                time.sleep(0.012)
+
+        def rest(value):
+            """A value, once it stops changing."""
+            last = [None]
+
+            def still():
+                time.sleep(0.15)
+                now, last[0] = last[0], value()
+                return now == last[0] and (now,)
+            return h.until("the scroll to end", still)[0]
+
+        # A program that asks for the wheel.
+        wheel = os.path.join(h.dir, "wheel-steps")
+        h.rex("send", "--submit", "-b", block_id,
+              f"stty -icanon -echo; printf '\\e[?1000h\\e[?1006hready'; cat > {wheel}")
+        h.until("the program", lambda: os.path.exists(wheel) and "\nready" in h.text(block_id))
+        pane = h.pane(block_id)
+        x, y, width, height = pane["bounds"]
+        cell = pane["cell_height"]
+        touchpad = Touchpad(display)
+        touchpad.move(x + width / 2, y + height / 2, 1280, 800)
+        time.sleep(0.2)
+
+        def steps(code):
+            with open(wheel, "rb") as file:
+                return file.read().count(f"\x1b[<{code};".encode())
+
+        # Many small movements are few steps, and one large movement is many.
+        for pixels, count in ((cell / 20, 40), (cell * 2, 1)):
+            before = steps(65)
+            swipe(pixels, count)
+            time.sleep(0.4)
+            touchpad.lift()
+            moved = rest(lambda: steps(65)) - before
+            if moved not in (4, 5):
+                raise Failure(f"two rows of the fingers were {moved} steps in {count} movements, not 5")
+        before = steps(64)
+        swipe(-20, 10)
+        touchpad.lift()
+        fingers = 10 * 20 * 2.5 / cell
+        flicked = rest(lambda: steps(64)) - before
+        if flicked < fingers + 5:
+            raise Failure(f"a flick was {flicked} steps, and the fingers {fingers:.1f}")
+        # Fingers on the touchpad stop what runs on.
+        swipe(-20, 10)
+        touchpad.lift()
+        time.sleep(0.05)
+        touchpad.scroll(0.1)
+        time.sleep(0.1)
+        stopped = steps(64)
+        time.sleep(0.4)
+        if steps(64) != stopped:
+            raise Failure("the program scrolled on under resting fingers")
+        touchpad.lift()
+        h.rex("send-key", "-b", block_id, "ctrl+c", check=False)
+        h.rex("send", "--submit", "-b", block_id, "printf '\\e[?1000l\\e[?1006l'; stty sane; clear; seq 900 | less")
+
+        # A pager gets arrow keys, and moves as far as the history would.
+        def top():
+            first = h.text(block_id).split("\n")[0].strip()
+            return int(first) if first.isdigit() else 0
+
+        h.until("the pager", lambda: top() == 1)
+        swipe(20, 10)
+        touchpad.lift()
+        lines = rest(top) - 1
+        if lines < fingers + 5:
+            raise Failure(f"a flick moved the pager by {lines} lines, and the fingers {fingers:.1f}")
 
 
 def test_new_tab_without_session(h):
@@ -4690,6 +4772,7 @@ TESTS = [
     ("wayland-keyboard", test_wayland_keyboard),
     ("desktop-shortcut", test_desktop_shortcut),
     ("touchpad", test_touchpad),
+    ("touchpad-programs", test_touchpad_programs),
     ("new-tab-without-session", test_new_tab_without_session),
     # Last, because it restarts the server.
     ("reconnect", test_reconnect),

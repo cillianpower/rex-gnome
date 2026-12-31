@@ -10,6 +10,9 @@
 
 ### Terminal
 
+- A touchpad scrolls a full-screen program by as much as the fingers move. The program gets one step for each row. Before, it got one step for each report of the touchpad, so a slow swipe scrolled too far and a fast one not far enough.
+- A flick runs on in full-screen programs too, as it does in the history. Fingers on the touchpad or a key stop it.
+- Scrolling the history takes about a third of the time for each frame. Rows that only move are not shaped again.
 - Text wraps anew in the frame in which a pane changes size. Before, it waited for the size to settle and for the server. The setting is Smooth Resizing, in Settings > Terminal, and it is on by default. A terminal with more than 10,000 rows of history still waits.
 - The cursor can glide from one place to the next. The setting is Smooth Movement, and it is off by default.
 - The cursor can leave a trail when it jumps. The settings are Cursor Effects, which is off by default, and Cursor Effect. The nine effects have the names of those in Rex for Mac. They are drawn anew for this app.

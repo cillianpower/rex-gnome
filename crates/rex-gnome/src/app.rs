@@ -3382,6 +3382,7 @@ impl App {
                     "find_status": pane.find_status(),
                     "block_id": pane.block_id,
                     "focused": pane.is_focused(),
+                        "shaped": frames.shaped,
                     "has_keyboard_focus": pane.terminal.has_focus(),
                     "on_screen": self.is_on_screen(pane),
                     "shown": self.layout.shown_rect(pane.root.upcast_ref()),
@@ -3561,18 +3562,19 @@ fn send_input(host: &Rc<Host>, session_id: &str, block_id: &str, input: Input) {
             event("mouse", payload);
         }
         Input::Wheel {
-            delta_x,
-            delta_y,
-            pixels,
+            across,
+            down,
+        // The server gives the program one step for each event, however
+        // large its delta is.
             column,
             row,
             mods,
         } => event(
             "wheel",
             json!({
-                "delta_x": delta_x,
-                "delta_y": delta_y,
-                "delta_mode": if pixels { 0 } else { 1 },
+                "delta_x": across,
+                "delta_y": down,
+                "delta_mode": 1,
                 "x": column,
                 "y": row,
                 "mods": mods,

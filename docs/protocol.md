@@ -191,6 +191,10 @@ no payloads. These work:
   lines.
 - The server encodes the event for the program only if the program asked for
   mouse events. Otherwise it does nothing.
+- One `wheel` event is one step for the program, whatever its delta and its
+  mode are. A delta of 0.4 is a step, and so is a delta of 220 pixels. The
+  client adds up what a touchpad reports, and sends an event for each row.
+  Seen with server 1.0.2-snapshot.3443.
 
 The server does not turn the wheel into arrow keys for a full-screen program
 that doesn't track the mouse, such as `less`. The client does, by sending

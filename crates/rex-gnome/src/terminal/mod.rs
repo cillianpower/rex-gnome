@@ -13,6 +13,7 @@ mod scrolling;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -259,6 +260,9 @@ const WHEEL_LINES: f64 = 3.0;
 /// GTK's own scrolled views use the same factor.
 const TOUCHPAD_SPEED: f64 = 2.5;
 
+/// The most steps that a program is sent for one movement.
+const MOST_STEPS: u32 = 100;
+
 /// How long a wheel with fine steps must rest before the view moves on to a
 /// whole row.
 const WHEEL_REST: Duration = Duration::from_millis(150);
@@ -284,12 +288,12 @@ pub enum Input {
         row: u16,
         mods: String,
     },
-    /// The wheel or a touchpad scrolled over a full-screen program.
+    /// The wheel or a touchpad scrolled a full-screen program by one step.
     Wheel {
-        delta_x: f64,
-        delta_y: f64,
-        /// Whether the deltas are pixels, as from a touchpad, or lines.
-        pixels: bool,
+        /// 1 to the right, -1 to the left, or 0.
+        across: i32,
+        /// 1 down, -1 up, or 0.
+        down: i32,
         column: u16,
         row: u16,
         mods: String,
@@ -354,6 +358,8 @@ struct RunStyle {
 #[derive(Clone)]
 struct RowDraw {
     node: Option<gsk::RenderNode>,
+    /// Stands for the cells that the node was made from.
+    cells: u64,
     /// The backgrounds of the first and last cells.
     left: Option<Rgb>,
     right: Option<Rgb>,
@@ -371,6 +377,7 @@ struct TextOptions {
     letter_spacing: i32,
 }
 
+#[derive(Hash)]
 struct CellData {
     text: String,
     foreground: Rgb,
@@ -408,7 +415,27 @@ struct Over<'a> {
     jumps: bool,
 }
 
-/// How many frames showed something, for tests. These moments are too short
+/// What a scroll over the terminal moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Scrolls {
+    #[default]
+    History,
+    /// A full-screen program that asks for the wheel.
+    Program,
+    /// A full-screen program that doesn't, such as a pager.
+    Pager,
+}
+
+/// Adds a movement to what is left of the ones before it, and takes the
+/// whole steps out.
+fn whole_steps(left: &Cell<f64>, movement: f64) -> i32 {
+    let total = left.get() + movement;
+    left.set(total.fract());
+    total.trunc() as i32
+}
+
+/// How many frames showed something, and how many rows they had to shape, for
+/// tests. These moments are too short
 /// to look for from outside.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Frames {
@@ -418,6 +445,8 @@ pub struct Frames {
     pub glide: u32,
     pub trail: u32,
     pub flash: u32,
+    /// The rows that had their text shaped.
+    pub shaped: u32,
 }
 
 mod imp {
@@ -467,12 +496,17 @@ mod imp {
         pub focused: Cell<bool>,
         pub blink_on: Cell<bool>,
         pub blink_timer: RefCell<Option<glib::SourceId>>,
-        /// The part of a line that whole-line scrolling has yet to move.
+        /// The part of a line or a step that scrolling by whole ones has yet
+        /// to move.
         pub scroll_remainder: Cell<f64>,
+        /// The same for a scroll to the side.
+        scroll_remainder_x: Cell<f64>,
         /// How much of the viewport's first row smooth scrolling has moved
         /// out of view, from 0 up to 1.
         pub scroll_part: Cell<f64>,
         glide: Cell<Option<Glide>>,
+        /// What the glide moves.
+        glide_scrolls: Cell<Scrolls>,
         /// Whether a tick callback moves the glide on.
         gliding: Cell<bool>,
         /// When the wheel last turned, in microseconds.
@@ -615,12 +649,16 @@ mod imp {
             scroll.connect_scroll_begin(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |_| this.glide.set(None)
+                move |_| {
+                    this.glide.set(None);
+                    this.scroll_remainder.set(0.0);
+                    this.scroll_remainder_x.set(0.0);
+                }
             ));
             scroll.connect_decelerate(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |controller, _, speed| this.let_go(controller, speed)
+                move |controller, across, down| this.let_go(controller, across, down)
             ));
             scroll.connect_scroll(glib::clone!(
                 #[weak(rename_to = this)]
@@ -694,6 +732,12 @@ mod imp {
                 )
             };
             (minimum.ceil() as i32, natural.ceil() as i32, -1, -1)
+        }
+
+        fn unmap(&self) {
+            // Nothing moves on while nobody sees it.
+            self.stop_scrolling();
+            self.parent_unmap();
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -1198,67 +1242,97 @@ mod imp {
         }
 
         fn scrolled(&self, controller: &gtk::EventControllerScroll, dx: f64, dy: f64) -> glib::Propagation {
-            let mut borrowed = self.terminal.borrow_mut();
-            let Some(terminal) = borrowed.as_mut() else {
+            let Some(scrolls) = self.scrolls() else {
                 return glib::Propagation::Proceed;
             };
             let pixels = controller.unit() == gdk::ScrollUnit::Surface;
-            // A program that tracks the mouse gets the wheel itself.
-            if terminal.mouse_tracking() {
-                let (column, row) = self.pointer_cell.get();
-                if let Some(handlers) = self.handlers() {
-                    (handlers.input)(Input::Wheel {
-                        delta_x: dx,
-                        delta_y: dy,
-                        pixels,
-                        column,
-                        row,
-                        mods: keys::mods_string(controller.current_event_state()),
-                    });
-                }
+            let rows = dy * self.rows_per_unit(controller);
+            if scrolls != Scrolls::History {
+                // Fingers on the touchpad stop a scroll that runs on.
+                self.glide.set(None);
+                let (columns, rows) = match scrolls {
+                    _ if pixels => (dx * TOUCHPAD_SPEED / f64::from(self.metrics().cell_width), rows),
+                    // The program has its own idea of a notch of the wheel.
+                    Scrolls::Program => (dx, dy),
+                    _ => (dx, rows),
+                };
+                self.scroll_program(
+                    scrolls,
+                    columns,
+                    rows,
+                    &keys::mods_string(controller.current_event_state()),
+                );
                 return glib::Propagation::Stop;
             }
-            if self.options.get().smooth_scrolling && !terminal.alternate_screen() && (pixels || self.animates()) {
-                drop(borrowed);
+            if self.options.get().smooth_scrolling && (pixels || self.animates()) {
                 if pixels {
                     // The view follows the fingers.
                     self.glide.set(None);
-                    self.move_view(dy * self.rows_per_unit(controller));
+                    self.move_view(rows);
                 } else {
                     self.wheel_turned.set(glib::monotonic_time());
-                    self.glide_by(dy * self.rows_per_unit(controller));
+                    self.glide_by(rows);
                 }
                 return glib::Propagation::Stop;
             }
-            let lines = if pixels {
-                dy / f64::from(self.metrics().cell_height)
-            } else {
-                dy * WHEEL_LINES
-            };
-            let total = self.scroll_remainder.get() + lines;
-            let whole = total.trunc();
-            self.scroll_remainder.set(total - whole);
-            if whole == 0.0 {
-                return glib::Propagation::Stop;
-            }
-            if terminal.alternate_screen() {
-                // A full-screen program has no history here to scroll
-                // through. It gets arrow keys instead, as terminals do for
-                // pagers and editors.
-                let key = if whole < 0.0 { "arrow_up" } else { "arrow_down" };
-                if let Some(handlers) = self.handlers() {
-                    for _ in 0..(whole.abs() as usize).min(100) {
-                        (handlers.input)(Input::Key(keys::plain_key_event(key)));
-                    }
-                }
-            } else {
+            let whole = whole_steps(&self.scroll_remainder, rows);
+            if whole != 0
+                && let Some(terminal) = self.terminal.borrow_mut().as_mut()
+            {
                 terminal.scroll(Scroll::Delta(whole as isize));
                 self.obj().queue_draw();
             }
             glib::Propagation::Stop
         }
 
-        /// The rows that smooth scrolling moves for a delta of 1.
+        /// What a scroll over the terminal moves now.
+        fn scrolls(&self) -> Option<Scrolls> {
+            let terminal = self.terminal.borrow();
+            let terminal = terminal.as_ref()?;
+            Some(if terminal.mouse_tracking() {
+                Scrolls::Program
+            } else if terminal.alternate_screen() {
+                Scrolls::Pager
+            } else {
+                Scrolls::History
+            })
+        }
+
+        /// Scrolls a full-screen program. It takes whole steps only, so what
+        /// is left of one waits for the next movement.
+        fn scroll_program(&self, scrolls: Scrolls, columns: f64, rows: f64, mods: &str) {
+            let Some(handlers) = self.handlers() else {
+                return;
+            };
+            // A swipe is never quite straight. Only its main direction counts.
+            let sideways = columns.abs() > rows.abs();
+            let steps = if sideways {
+                whole_steps(&self.scroll_remainder_x, columns)
+            } else {
+                whole_steps(&self.scroll_remainder, rows)
+            };
+            let step = steps.signum();
+            for _ in 0..steps.unsigned_abs().min(MOST_STEPS) {
+                if scrolls == Scrolls::Program {
+                    let (column, row) = self.pointer_cell.get();
+                    (handlers.input)(Input::Wheel {
+                        across: if sideways { step } else { 0 },
+                        down: if sideways { 0 } else { step },
+                        column,
+                        row,
+                        mods: mods.to_owned(),
+                    });
+                } else if !sideways {
+                    // It has no history here to scroll through, and it does
+                    // not ask for the wheel. It gets arrow keys instead, as
+                    // terminals do for pagers and editors.
+                    let key = if step < 0 { "arrow_up" } else { "arrow_down" };
+                    (handlers.input)(Input::Key(keys::plain_key_event(key)));
+                }
+            }
+        }
+
+        /// The rows that a delta of 1 moves.
         fn rows_per_unit(&self, controller: &gtk::EventControllerScroll) -> f64 {
             if controller.unit() == gdk::ScrollUnit::Surface {
                 TOUCHPAD_SPEED / f64::from(self.metrics().cell_height)
@@ -1268,15 +1342,21 @@ mod imp {
         }
 
         /// The fingers left the touchpad, at a speed in deltas a second.
-        fn let_go(&self, controller: &gtk::EventControllerScroll, speed: f64) {
-            let scrolls = self
-                .terminal
-                .borrow()
-                .as_ref()
-                .is_some_and(|terminal| !terminal.mouse_tracking() && !terminal.alternate_screen());
-            if scrolls && self.options.get().smooth_scrolling {
-                let speed = speed * self.rows_per_unit(controller);
+        fn let_go(&self, controller: &gtk::EventControllerScroll, across: f64, down: f64) {
+            let Some(scrolls) = self.scrolls().filter(|_| self.options.get().smooth_scrolling) else {
+                return;
+            };
+            let speed = down * self.rows_per_unit(controller);
+            if scrolls == Scrolls::History {
                 self.start_glide(Glide::coast(self.scroll_part.get(), speed));
+                return;
+            }
+            // With a key held, the wheel does something else in many
+            // programs, such as zoom. That ends with the fingers.
+            let held = keys::mods_string(controller.current_event_state() - gdk::ModifierType::LOCK_MASK);
+            if down.abs() > across.abs() && held.is_empty() {
+                self.start_glide(Glide::run_on(speed));
+                self.glide_scrolls.set(scrolls);
             }
         }
 
@@ -1304,6 +1384,7 @@ mod imp {
 
         fn start_glide(&self, glide: Glide) {
             self.glide.set(Some(glide));
+            self.glide_scrolls.set(Scrolls::History);
             if !self.gliding.replace(true) {
                 self.obj()
                     .add_tick_callback(|widget, clock| widget.imp().glide_on(clock.frame_time()));
@@ -1312,7 +1393,16 @@ mod imp {
 
         /// Moves the glide on by a frame.
         fn glide_on(&self, now: i64) -> glib::ControlFlow {
+            let scrolls = self.glide_scrolls.get();
             let next = self.glide.get().and_then(|mut glide| {
+                // The program can end, or start another one, on the way.
+                if self.scrolls() != Some(scrolls) {
+                    return None;
+                }
+                if scrolls != Scrolls::History {
+                    self.scroll_program(scrolls, 0.0, glide.step(now), "");
+                    return (!glide.has_arrived()).then_some(glide);
+                }
                 let inside = self.move_view(glide.step(now));
                 let part = self.scroll_part.get();
                 if !inside || (glide.has_arrived() && part == 0.0) {
@@ -1518,9 +1608,7 @@ mod imp {
             }
 
             let mut cache = self.row_cache.borrow_mut();
-            if render.dirty() == Dirty::Full {
-                cache.clear();
-            }
+            let all_dirty = render.dirty() == Dirty::Full;
             let bar = terminal.scrollbar();
             if shift > 0.0 && cursor.position.is_none() {
                 // The frame has no cursor for the row below the viewport.
@@ -1553,9 +1641,10 @@ mod imp {
                 let row_highlights: Vec<_> = highlights.iter().filter(|highlight| highlight.row == row.y()).collect();
                 // A row with matches is redrawn too, because the matches
                 // change without the row changing.
+                let dirty = all_dirty || row.dirty();
                 let drawn = match cache.remove(&id) {
-                    Some(drawn) if !row.dirty() && !is_cursor_row && row_highlights.is_empty() => drawn,
-                    _ => {
+                    Some(drawn) if !dirty && !is_cursor_row && row_highlights.is_empty() => drawn,
+                    before => {
                         let mut cells = Vec::with_capacity(usize::from(terminal_cols_hint(width, metrics)));
                         let selection = row.selection();
                         row.for_each_cell(|cell| {
@@ -1612,8 +1701,19 @@ mod imp {
                             });
                         });
                         let first = cells.first().and_then(|cell| cell.background);
+                        // Every row is dirty when the view moves, but most
+                        // have the same cells. To shape their text again
+                        // takes most of the time of a frame.
+                        let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(&cells);
                         let drawn = RowDraw {
-                            node: draw_row(&cells, metrics, &context, font.as_ref(), text_options),
+                            node: match before {
+                                Some(before) if before.cells == hash => before.node,
+                                _ => {
+                                    self.count_frame(|frames| &mut frames.shaped);
+                                    draw_row(&cells, metrics, &context, font.as_ref(), text_options)
+                                }
+                            },
+                            cells: hash,
                             left: first,
                             right: cells.last().and_then(|cell| cell.background),
                             uniform: first.filter(|first| cells.iter().all(|cell| cell.background == Some(*first))),
