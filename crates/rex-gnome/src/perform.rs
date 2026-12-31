@@ -1370,7 +1370,7 @@ impl App {
                 .alternate(move || {
                     if let Some(app) = alternate.upgrade() {
                         let window = app.window.clone();
-                        preferences::record_shortcut(&app, window.upcast_ref(), name, title, || {});
+                        preferences::record_shortcut(&app, window.upcast_ref(), name, title);
                     }
                 })
             })

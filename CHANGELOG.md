@@ -22,6 +22,10 @@
 - Drag the edge of the sidebar to make it wider or narrower, on the left or on the right. The app keeps the width when the sidebar hides and when the app starts again.
 - The filter is in the top bar of the sidebar. Before, the bar was empty and the filter was in a row below it.
 
+### Settings
+
+- Settings stays open when you change a shortcut in Settings > Shortcuts, or go back to its default keys. The row shows the new keys, and the list stays where it was. Before, Settings closed after each change.
+
 ### Toolbar
 
 - A title of up to 12 characters stays whole when the tabs do not fit. The active tab stays in view when the tabs before it get wider.

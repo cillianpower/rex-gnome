@@ -163,7 +163,7 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | Open a link | Ctrl+click |
 | Close a tab | Middle click |
 
-To change a key, select its command in the palette and press Ctrl+Return. You can also use Settings > Shortcuts.
+To change a key, select its command in the palette and press Ctrl+Return. You can also use Settings > Shortcuts, which stays open while you change more than one.
 
 The quick terminal has no default key. To add one, open GNOME Settings > Keyboard > Custom Shortcuts and bind this command:
 

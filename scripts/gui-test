@@ -1777,6 +1777,64 @@ def test_recorded_shortcut(h):
     h.do("client.config.reload")
 
 
+def test_shortcuts_in_settings(h):
+    """Changes two shortcuts in Settings, and takes one back, with Settings open all the time."""
+    h.fresh_session("settings-keys")
+    path = os.path.join(h.dir, "config", "rex-gnome", "keys.json")
+
+    def rows():
+        return h.state()["shortcut_rows"]
+
+    def press(action, button):
+        """Clicks a button of an action's row."""
+        state = h.state()
+        left, top = state["surface_offset"]
+        x, y, width, height = state["shortcut_rows"][action][button]
+        h.click(left + x + width / 2, top + y + height / 2)
+
+    def record(action, key, shown):
+        press(action, "change")
+        h.until("the recording dialog", lambda: h.state()["dialog_title"] != "Settings")
+        h.key(key)
+        h.until("Settings to be in front again", lambda: h.state()["dialog_title"] == "Settings")
+        h.until("the row to show the new key", lambda: rows()[action]["keys"] == shown)
+        h.until("the row to offer the default keys", lambda: rows()[action]["reset"])
+
+    try:
+        h.do("client.settings", {"section": "shortcuts"})
+        h.until("the rows of the shortcuts", rows)
+        time.sleep(0.5)
+        before = rows()
+        first, second = sorted(before, key=lambda action: before[action]["change"][1])[:2]
+        expect(not before[first]["reset"], "a row with its default keys offers to go back to them")
+        record(first, "ctrl+alt+b", "Ctrl+Alt+B")
+        expect(rows()[first]["change"][1] == before[first]["change"][1], "the list moved")
+        record(second, "ctrl+alt+j", "Ctrl+Alt+J")
+        h.shot("settings-shortcuts-changed")
+
+        press(first, "reset")
+        h.until("the default keys to return", lambda: rows()[first]["keys"] == before[first]["keys"])
+        h.until("the reset button to hide", lambda: not rows()[first]["reset"])
+        expect(rows()[second]["keys"] == "Ctrl+Alt+J", "the other shortcut changed too")
+        expect(h.state()["dialog_title"] == "Settings", "Settings closed")
+
+        # Escape leaves the recording dialog first, and then Settings.
+        press(first, "change")
+        h.until("the recording dialog", lambda: h.state()["dialog_title"] != "Settings")
+        h.key("Escape")
+        h.until("Settings to be in front again", lambda: h.state()["dialog_title"] == "Settings")
+        press(second, "reset")
+        h.until("the second row's default keys", lambda: rows()[second]["keys"] == before[second]["keys"])
+        time.sleep(0.3)
+        h.key("Escape")
+        h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
+        h.until("the closed dialog's rows to go", lambda: not rows())
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+        h.do("client.config.reload")
+
+
 def test_theme_import(h):
     """Imports an iTerm color file as a theme."""
     session_id, block_id = h.fresh_session("import")
@@ -3981,6 +4039,7 @@ TESTS = [
     ("pickers", test_pickers),
     ("windows-and-dialogs", test_windows_and_dialogs),
     ("recorded-shortcut", test_recorded_shortcut),
+    ("shortcuts-in-settings", test_shortcuts_in_settings),
     ("theme-import", test_theme_import),
     ("scrolling", test_scrolling),
     ("sidebar-and-hosts", test_sidebar_and_hosts),

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::host::{Address, ConnectionState};
@@ -645,6 +645,55 @@ fn add_hosts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
     page.add(&actions);
 }
 
+/// The parts of a row in the Shortcuts section that change with the key
+/// bindings. The references are weak, so a row ends with its page.
+pub(crate) struct ShortcutRow {
+    action: &'static str,
+    keys: glib::WeakRef<gtk::Label>,
+    reset: glib::WeakRef<gtk::Button>,
+    record: glib::WeakRef<gtk::Button>,
+}
+
+/// Shows the keys that apply now in the Shortcuts section, if it is open.
+pub(crate) fn refresh_shortcuts(app: &App) {
+    let mut rows = app.shortcut_rows.borrow_mut();
+    rows.retain(|row| row.keys.upgrade().is_some());
+    if rows.is_empty() {
+        return;
+    }
+    let keymap = app.keymap();
+    let recorded = crate::shortcuts::load();
+    for row in rows.iter() {
+        if let (Some(keys), Some(reset)) = (row.keys.upgrade(), row.reset.upgrade()) {
+            let shortcut = keymap.shortcut_for(row.action, &Value::Null);
+            keys.set_label(if shortcut.is_empty() { "None" } else { &shortcut });
+            reset.set_visible(recorded.iter().any(|entry| entry.action == row.action));
+        }
+    }
+}
+
+/// The rows of the Shortcuts section, for the state dump: each action's
+/// keys, and where its buttons are in the window.
+pub(crate) fn shortcut_rows_state(app: &App) -> Value {
+    let place = |button: Option<gtk::Button>| {
+        let bounds = button.filter(gtk::Button::is_mapped)?.compute_bounds(&app.window)?;
+        Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])
+    };
+    app.shortcut_rows
+        .borrow()
+        .iter()
+        .filter_map(|row| {
+            let state = json!({
+                "keys": row.keys.upgrade()?.label().as_str(),
+                "reset": place(row.reset.upgrade()),
+                "change": place(row.record.upgrade()),
+            });
+            Some((row.action.to_owned(), state))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 /// The Shortcuts section: each action's keys, and a button to record new
 /// ones.
 fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
@@ -652,8 +701,7 @@ fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPag
         .description("Keys bound in ~/.config/rex/init.lua apply too. A key recorded here takes the place of the app’s own keys for the action.")
         .build();
     page.add(&intro);
-    let keymap = app.keymap();
-    let recorded = crate::shortcuts::load();
+    let mut rows = Vec::new();
     let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
     for action in crate::actions::all().filter(|action| action.in_palette) {
         let group = match groups.iter().find(|(category, _)| *category == action.category) {
@@ -664,57 +712,59 @@ fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPag
                 group
             }
         };
-        let shortcut = keymap.shortcut_for(action.name, &Value::Null);
         let row = adw::ActionRow::builder().title(glib_escape(action.title)).build();
-        let label = gtk::Label::new(Some(if shortcut.is_empty() { "None" } else { &shortcut }));
+        let label = gtk::Label::new(None);
         label.add_css_class("dim-label");
         label.add_css_class("monospace");
         label.set_valign(gtk::Align::Center);
         row.add_suffix(&label);
-        if recorded.iter().any(|entry| entry.action == action.name) {
-            let reset = gtk::Button::from_icon_name("edit-undo-symbolic");
-            reset.add_css_class("flat");
-            reset.set_valign(gtk::Align::Center);
-            reset.set_tooltip_text(Some("Use the Default Keys"));
-            let weak = Rc::downgrade(app);
-            let name = action.name;
-            reset.connect_clicked(glib::clone!(
-                #[weak]
-                dialog,
-                move |_| {
-                    crate::shortcuts::set(name, &Value::Null, "");
-                    if let Some(app) = weak.upgrade() {
-                        app.reload_keymaps();
-                    }
-                    dialog.close();
-                }
-            ));
-            row.add_suffix(&reset);
-        }
+        let reset = gtk::Button::from_icon_name("edit-undo-symbolic");
+        reset.add_css_class("flat");
+        reset.set_valign(gtk::Align::Center);
+        reset.set_tooltip_text(Some("Use the Default Keys"));
+        row.add_suffix(&reset);
         let record = gtk::Button::with_label("Change");
         record.add_css_class("flat");
         record.set_valign(gtk::Align::Center);
-        let weak = Rc::downgrade(app);
         let name = action.name;
         let title = action.title;
+        let weak = Rc::downgrade(app);
+        reset.connect_clicked(glib::clone!(
+            #[weak]
+            record,
+            move |_| {
+                // The button hides, and would take the keyboard's place with it.
+                record.grab_focus();
+                crate::shortcuts::set(name, &Value::Null, "");
+                if let Some(app) = weak.upgrade() {
+                    app.reload_keymaps();
+                }
+            }
+        ));
+        let weak = Rc::downgrade(app);
         record.connect_clicked(glib::clone!(
             #[weak]
             dialog,
             move |_| {
                 if let Some(app) = weak.upgrade() {
-                    let close = dialog.clone();
-                    record_shortcut(&app, dialog.upcast_ref(), name, title, move || {
-                        close.close();
-                    });
+                    record_shortcut(&app, dialog.upcast_ref(), name, title);
                 }
             }
         ));
         row.add_suffix(&record);
         group.add(&row);
+        rows.push(ShortcutRow {
+            action: name,
+            keys: label.downgrade(),
+            reset: reset.downgrade(),
+            record: record.downgrade(),
+        });
     }
     for (_, group) in groups {
         page.add(&group);
     }
+    app.shortcut_rows.borrow_mut().extend(rows);
+    refresh_shortcuts(app);
 }
 
 fn is_modifier(key: gtk::gdk::Key) -> bool {
@@ -737,13 +787,7 @@ fn is_modifier(key: gtk::gdk::Key) -> bool {
 }
 
 /// Waits for a key, and makes it the action's shortcut.
-pub fn record_shortcut(
-    app: &Rc<App>,
-    parent: &gtk::Widget,
-    action: &'static str,
-    title: &str,
-    after: impl Fn() + 'static,
-) {
+pub fn record_shortcut(app: &Rc<App>, parent: &gtk::Widget, action: &'static str, title: &str) {
     let prompt = adw::AlertDialog::new(
         Some(&format!("Shortcut for {title}")),
         Some("Press the keys, or Escape to cancel. Backspace removes the recorded keys."),
@@ -786,7 +830,6 @@ pub fn record_shortcut(
                     });
                 }
                 prompt.close();
-                after();
             }
             glib::Propagation::Stop
         }
@@ -915,14 +958,21 @@ fn build(app: &Rc<App>, start: &str) -> adw::Dialog {
     split.set_content(Some(&content_page));
     dialog.set_child(Some(&split));
 
+    // The list keeps this closure, and the split view keeps the list. So the
+    // references are weak, or a closed dialog would stay in memory.
     let show_section = {
         let weak = Rc::downgrade(app);
-        let holder = holder.clone();
-        let content_page = content_page.clone();
+        let holder = holder.downgrade();
+        let content_page = content_page.downgrade();
         let dialog = dialog.downgrade();
-        let split = split.clone();
+        let split = split.downgrade();
         move |name: &str| {
             let (Some(app), Some(dialog)) = (weak.upgrade(), dialog.upgrade()) else {
+                return;
+            };
+            let (Some(holder), Some(content_page), Some(split)) =
+                (holder.upgrade(), content_page.upgrade(), split.upgrade())
+            else {
                 return;
             };
             let Some(section) = SECTIONS.iter().find(|section| section.name == name) else {
@@ -935,9 +985,9 @@ fn build(app: &Rc<App>, start: &str) -> adw::Dialog {
     };
     list.connect_row_selected({
         let show_section = show_section.clone();
-        let search = search.clone();
+        let search = search.downgrade();
         move |_, row| {
-            if let Some(row) = row
+            if let (Some(row), Some(search)) = (row, search.upgrade())
                 && search.text().is_empty()
             {
                 show_section(&row.widget_name());

@@ -206,6 +206,8 @@ pub struct App {
     /// The toasts that are not gone yet, oldest first. The overlay shows
     /// one at a time, so the first is the one on screen.
     pub(crate) live_toasts: Rc<RefCell<Vec<adw::Toast>>>,
+    /// The rows of the Shortcuts section, while Settings shows it.
+    pub(crate) shortcut_rows: RefCell<Vec<crate::preferences::ShortcutRow>>,
 }
 
 impl App {
@@ -452,6 +454,7 @@ impl App {
             pane_counts: RefCell::default(),
             applied_label: RefCell::new(applied_label),
             live_toasts: Rc::default(),
+            shortcut_rows: RefCell::default(),
         });
 
         // The list of hosts to show is made each time the button opens it.
@@ -1367,7 +1370,11 @@ impl App {
                 }
                 self.queue_refresh();
             }
-            Change::Sessions | Change::View | Change::Block | Change::Keymap => self.queue_refresh(),
+            Change::Sessions | Change::View | Change::Block => self.queue_refresh(),
+            Change::Keymap => {
+                self.queue_refresh();
+                crate::preferences::refresh_shortcuts(self);
+            }
             Change::KeymapProblems => {
                 // The window in use says so, not every window at once.
                 let problems = host.keymap_problems();
@@ -3333,6 +3340,8 @@ impl App {
             .map(|toast| toast.title().map(String::from).unwrap_or_default())
             .collect();
         state["tab_close_gaps"] = json!(self.tab_close_gaps());
+        state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));
+        state["shortcut_rows"] = crate::preferences::shortcut_rows_state(self);
         let place = |widget: &gtk::Widget| {
             let bounds = widget.compute_bounds(&self.window)?;
             Some([bounds.x(), bounds.y(), bounds.width(), bounds.height()])

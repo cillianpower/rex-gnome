@@ -43,7 +43,7 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 
 Select a command in the command palette and press Ctrl+Return. Then press the new keys.
 
-You can also use **Settings > Shortcuts**.
+You can also use **Settings > Shortcuts**, which stays open while you change more than one.
 
 ## The Quick Terminal
 

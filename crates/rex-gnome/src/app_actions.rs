@@ -171,6 +171,8 @@ impl App {
     /// Asks every host, in every window, for its key bindings again.
     pub(crate) fn reload_keymaps(&self) {
         for app in app::all() {
+            // Without a connection, no answer comes to refresh them.
+            crate::preferences::refresh_shortcuts(&app);
             for host in app.hosts.borrow().iter() {
                 host.reload_keymap();
             }
