@@ -577,7 +577,7 @@ impl App {
                     self.open_command_palette();
                 }
             }
-            "client.sidebar.toggle" => self.show_sidebar(!self.split.shows_sidebar()),
+            "client.sidebar.toggle" => self.split.set_show_sidebar(!self.split.shows_sidebar()),
             "client.sidebar.activity.toggle" => self.toggle_activity(),
             "client.font.increase" => self.zoom_font(pango::SCALE),
             "client.font.decrease" => self.zoom_font(-pango::SCALE),

@@ -1009,7 +1009,7 @@ impl App {
                 gtk::PackType::Start
             });
             if !self.quick_terminal.get() && !first {
-                self.show_sidebar(layout == "left" || layout == "right");
+                self.split.set_show_sidebar(layout == "left" || layout == "right");
             }
         }
         self.split.set_max_sidebar_width(settings.sidebar_width);
@@ -1043,22 +1043,6 @@ impl App {
         };
         self.chips.set_halign(horizontal);
         self.chips.set_valign(vertical);
-    }
-
-    /// Shows or hides the sidebar, which slides if the settings want motion.
-    pub(crate) fn show_sidebar(&self, show: bool) {
-        // The split view has no switch for its motion. It asks GTK's setting
-        // when the motion starts.
-        let gtk_settings = self.window.settings();
-        let animations = gtk_settings.is_gtk_enable_animations();
-        let still = self.settings.borrow().animation_style == "off";
-        if still {
-            gtk_settings.set_gtk_enable_animations(false);
-        }
-        self.split.set_show_sidebar(show);
-        if still {
-            gtk_settings.set_gtk_enable_animations(animations);
-        }
     }
 
     /// Whether a pane is one that the tab on screen shows.

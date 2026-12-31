@@ -3637,8 +3637,22 @@ def test_pane_motion(h):
         h.do(style, {"value": "off"})
         split = watch("pane.split.down", lambda state: len([p for p in state["panes"] if p["on_screen"]]) == 2)
         expect(not any(state["panes_moving"] for state in split), "the panes moved with the style off")
+
+        # The style is for panes. The sidebar slides as in other apps.
+        h.do("client.sidebar.toggle")
+        places = []
+
+        def arrived():
+            state = h.state(settled=False)
+            places.append(state["sidebar_bounds"][0] - state["surface_offset"][0])
+            return places[-1] == 0
+
+        h.until("the sidebar to open", arrived)
+        expect(any(-230 < place < -10 for place in places), f"the sidebar did not slide: {places}")
     finally:
         h.do(style, {"value": "snappy"})
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.toggle")
 
 
 def test_themes_and_settings(h):

@@ -812,7 +812,7 @@ pub static DEFS: &[SettingDef] = &[
     choice!(
         "interface.animation.style",
         "Animation Style",
-        "How panes move, open, and close, and how the sidebar shows and hides. Off when the desktop has animations off.",
+        "How panes move, open, and close. Off when the desktop has animations off.",
         PANES,
         "animation-style",
         animation_style,
