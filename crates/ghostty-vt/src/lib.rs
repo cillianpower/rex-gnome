@@ -192,6 +192,18 @@ impl Terminal {
         Ok(Self::from_raw(raw))
     }
 
+    /// Makes a second terminal with the same screen and history. The
+    /// selection and the search stay with the first. It fails in the middle
+    /// of an escape sequence or a character.
+    pub fn try_copy(&self) -> Result<Self> {
+        let mut bytes = ptr::null_mut();
+        let mut len = 0;
+        check(unsafe { sys::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), &mut bytes, &mut len) })?;
+        let copy = Self::from_snapshot(unsafe { std::slice::from_raw_parts(bytes, len) });
+        unsafe { sys::ghostty_free(ptr::null(), bytes, len) };
+        copy
+    }
+
     fn from_raw(raw: sys::GhosttyTerminal) -> Self {
         Self {
             raw,

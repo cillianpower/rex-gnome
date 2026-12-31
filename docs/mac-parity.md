@@ -47,7 +47,7 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Remote Control | Off by default. Other clients can run the app's actions when it is on. | Same. |
 | Hosts | Local, HTTPS, HTTP, and SSH, with prompts for passphrases and host keys. The app keeps its own list. | Same addresses, with the fallback for a bare host name and the account for a login server. An `ssh://` host uses the same helper of `rex` as the Mac app, and the app shows the questions of `ssh` in a dialog. With no `rex` on the machine, the app runs `ssh` itself, as its askpass program. The list is the local server's, which the `rex` command shares. With no local server, the app keeps its own. |
 | Edit Host | A sheet with the URL, the name, the icon, and the port forwards of a host. Seven icons, such as Server and Cloud. | A dialog with the URL, the name, and the icon. The same seven icons by name, drawn with four pictures of the desktop. |
-| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 66 of the 88, with the same names and arguments. Use System Colors has an action of its own. |
+| Settings actions | An action for each setting, such as `client.setting.interface.toolbar.layout`. | 70 of the 88, with the same names and arguments. Use System Colors has an action of its own. |
 | Dropped files | The app types their paths. | Same. For a terminal on another machine, it copies the files there first with `rex cp`. |
 | Links | Links that open another app ask first, or always, or never. | Same, without the list of trusted links. |
 | Links to the app | `rex://session/…` shows a session, and a tab and a pane of it. `rex://settings/…` opens Settings. `rex://pair?…` pairs the device with a server. | Same for sessions and Settings. The desktop gives the links to the app through its launcher. A pairing link shows a message. |
@@ -55,6 +55,8 @@ The Toolbar Layout setting puts the tabs above or below the panes, or in a sideb
 | Zoom | The pane fills the tab. | Same. |
 | Moving panes | A pane drags by its title, or from anywhere with Command, and a highlight shows where it goes. Escape cancels the drag. A pane also drops on a tab, or between two tabs to get its own. | The same, with Ctrl+Alt in place of Command, because many desktops take Super. The middle of another pane swaps the two, and an edge puts it on that side. Tabs in the sidebar take a pane too. Ctrl+Alt+Shift moves a floating pane from anywhere, as Control and Command do on the Mac. No chip with the pane's name follows the pointer. The menu of a pane moves it to a new tab. |
 | Motion | Panes move with a spring when they open, close, move, or zoom. The style is Snappy, Natural, or Off. | Same styles, with springs of its own. A pane has one size for the whole of a move, so its text is laid out once. A change of tab shows at once. |
+| Smooth resizing | Text wraps anew in the frame in which a pane changes size. | Same. A copy of the terminal has the new size until the server's terminal has it too, so the program's output always goes to a terminal of the right size. |
+| Cursor motion | The cursor can glide, and nine shaders can draw a trail behind it. | Same names. The trails are shapes that GTK draws, not shaders, and they look different. Smooth Movement has an action of its own here, `client.setting.terminal.cursor.smooth`. |
 | Floating panes | Drawn over the layout. Can be moved, resized, and minimized into chips. | Same: moved by the header, resized by the right and bottom edges, minimized into chips. With Ctrl+Alt held, a mark shows where the pane docks. |
 
 ## Keys
@@ -116,8 +118,7 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 
 - Kitty graphics
 - Quick Look previews of files. Links open in their own app.
-- Smooth resizing
-- Cursor shaders, the animation on copy, and round corners for selections
+- Round corners for selections
 - The Glass interface style, and window transparency
 - The place of in-app notifications, and a badge on the app's icon
 - The list of trusted links, and the setting for clipboard reads
@@ -127,4 +128,4 @@ Merino, the default theme of Rex for Mac, uses GitHub's Primer colors for the te
 - The port forwards of a host in Edit Host. Forward Port… and Close Port Forward… are actions of their own.
 - Pairing with a server from a `rex://pair` link
 
-These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.colors.display_p3`, `terminal.cursor.shader`, `terminal.cursor.shaders`, `terminal.keyboard.option`, `terminal.resizing.smooth`, `terminal.selection.corners`, `terminal.selection.play_animation_on_copy`, and `themes.*.extended_palette`.
+These settings of Rex for Mac have no `client.setting` action here: `developer.*`, `interface.app_icon.*`, `interface.appearance.style`, `interface.launch.show_window`, `interface.pane_padding.program_background`, `interface.tabs.shell_icon_theme`, `interface.window.window_width`, `notifications.activity.dock_badge`, `notifications.overview.position`, `terminal.advanced_fonts.synthesize`, `terminal.colors.display_p3`, `terminal.keyboard.option`, `terminal.selection.corners`, and `themes.*.extended_palette`.

@@ -256,6 +256,9 @@ const SECTIONS: &[Section] = &[
                     Setting("terminal.cursor.blink"),
                     Setting("terminal.cursor.interval"),
                     Setting("terminal.cursor.force"),
+                    Setting("terminal.cursor.smooth"),
+                    Setting("terminal.cursor.shaders"),
+                    Setting("terminal.cursor.shader"),
                 ],
             },
             Group {
@@ -269,10 +272,16 @@ const SECTIONS: &[Section] = &[
                 entries: &[Setting("terminal.scrolling.smooth")],
             },
             Group {
+                title: "Resizing",
+                description: "",
+                entries: &[Setting("terminal.resizing.smooth")],
+            },
+            Group {
                 title: "Selection",
                 description: "",
                 entries: &[
                     Setting("terminal.selection.copy_on_select"),
+                    Setting("terminal.selection.play_animation_on_copy"),
                     Setting("terminal.selection.foreground"),
                     Setting("terminal.selection.background"),
                     Setting("general/clipboard-write"),

@@ -10,6 +10,10 @@
 
 ### Terminal
 
+- Text wraps anew in the frame in which a pane changes size. Before, it waited for the size to settle and for the server. The setting is Smooth Resizing, in Settings > Terminal, and it is on by default. A terminal with more than 10,000 rows of history still waits.
+- The cursor can glide from one place to the next. The setting is Smooth Movement, and it is off by default.
+- The cursor can leave a trail when it jumps. The settings are Cursor Effects, which is off by default, and Cursor Effect. The nine effects have the names of those in Rex for Mac. They are drawn anew for this app.
+- Copied text can light up for a moment. The setting is Play Animation on Copy, and it is off by default.
 - Smooth scrolling. The wheel moves the history over a few frames. A touchpad moves it by pixels, and a flick runs on. The view always stops on a whole line. The setting is in Settings > Terminal, and it is on by default.
 
 ### Panes

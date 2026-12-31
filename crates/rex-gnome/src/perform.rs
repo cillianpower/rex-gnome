@@ -1060,8 +1060,12 @@ impl App {
 
     /// Copies the focused pane's selected text to the clipboard.
     fn copy(&self) {
-        if let Some(text) = self.focused_pane().and_then(|pane| pane.terminal.selection_text()) {
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        if let Some(text) = pane.terminal.selection_text() {
             self.window.clipboard().set_text(&text);
+            pane.terminal.flash_selection();
         }
     }
 

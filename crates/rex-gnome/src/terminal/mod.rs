@@ -8,6 +8,7 @@
 
 mod boxdraw;
 pub mod copy_mode;
+pub mod cursor;
 mod scrolling;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -27,6 +28,7 @@ use rex_protocol::types::KeyEvent;
 use crate::keys;
 use crate::theme::TerminalTheme;
 use copy_mode::{CopyMode, FindChar, SelectKind};
+use cursor::{Area, Flash, Trail, Way};
 use scrolling::Glide;
 
 /// How fast the cursor blinks when a program asks for a blinking cursor
@@ -140,6 +142,15 @@ pub struct Options {
     pub open_links: bool,
     /// Whether the history scrolls by pixels, not by whole lines.
     pub smooth_scrolling: bool,
+    /// Whether the text wraps anew in the frame in which the size changes,
+    /// before the server says that the program has the new size.
+    pub smooth_resizing: bool,
+    /// Whether the cursor glides from one cell to the next.
+    pub smooth_cursor: bool,
+    /// The trail that the cursor leaves.
+    pub cursor_trail: Option<Trail>,
+    /// Whether copied text lights up for a moment.
+    pub copy_flash: bool,
 }
 
 impl Default for Options {
@@ -166,6 +177,10 @@ impl Default for Options {
             copy_on_select: false,
             open_links: false,
             smooth_scrolling: false,
+            smooth_resizing: false,
+            smooth_cursor: false,
+            cursor_trail: None,
+            copy_flash: false,
         }
     }
 }
@@ -226,6 +241,14 @@ fn nearest(color: Rgb, known: &[Rgb]) -> Rgb {
     known.iter().copied().min_by_key(distance).unwrap_or(color)
 }
 
+/// How long a terminal shows in the widget's size without word from the
+/// server that it has that size.
+const PREVIEW_TIME: Duration = Duration::from_secs(1);
+
+/// The most rows, with the history, that a terminal has when it is copied to
+/// wrap anew in the same frame. A copy of these takes about 7 ms.
+const PREVIEW_ROWS: u64 = 10_000;
+
 /// How long to wait for the size to settle before asking the server for it.
 const RESIZE_DELAY: Duration = Duration::from_millis(40);
 
@@ -283,6 +306,9 @@ pub struct Handlers {
     /// The widget has room for this many columns and rows, with cells this
     /// many pixels wide and high.
     pub resize: Box<dyn Fn(u16, u16, u32, u32)>,
+    /// Whether the terminal takes the size that the widget asks for. It
+    /// follows only the client that owns it.
+    pub owns: Box<dyn Fn() -> bool>,
     /// The person Ctrl+clicked a link.
     pub open_link: Box<dyn Fn(String)>,
     /// The person asked for the menu at a point of the widget, with the
@@ -377,10 +403,33 @@ struct Over<'a> {
     cursor_cell: Option<CellData>,
     /// How far the rows are above their places.
     shift: f32,
+    /// Whether the cursor is in its place at once, because the cells moved
+    /// and not the cursor.
+    jumps: bool,
+}
+
+/// How many frames showed something, for tests. These moments are too short
+/// to look for from outside.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Frames {
+    /// The terminal had another size than the widget.
+    pub misfit: u32,
+    /// The cursor was between two cells.
+    pub glide: u32,
+    pub trail: u32,
+    pub flash: u32,
 }
 
 mod imp {
     use super::*;
+
+    /// A copy of the terminal that has the widget's size already. The first
+    /// one keeps the server's size, because the program's output is made for
+    /// that size.
+    pub struct Preview {
+        terminal: Terminal,
+        render: Option<RenderState>,
+    }
 
     #[derive(Default)]
     pub struct TerminalView {
@@ -396,6 +445,17 @@ mod imp {
         /// The grid size last asked of the server.
         pub requested: Cell<(u16, u16)>,
         pub resize_timer: RefCell<Option<glib::SourceId>>,
+        /// What shows until the server's terminal has the widget's size.
+        pub preview: RefCell<Option<Preview>>,
+        pub preview_timer: RefCell<Option<glib::SourceId>>,
+        /// The cursor's way to its cell.
+        way: Cell<Option<Way>>,
+        flash: RefCell<Option<Flash>>,
+        /// Whether a tick callback draws each frame for one of these.
+        ticking: Cell<bool>,
+        /// The grid of the last frame.
+        drawn_grid: Cell<(u16, u16)>,
+        pub frames: Cell<Frames>,
         pub handlers: RefCell<Option<Rc<Handlers>>>,
         pub im: OnceCell<gtk::IMMulticontext>,
         /// The key press the input method is looking at, and whether it is
@@ -610,8 +670,10 @@ mod imp {
             if let Some(timer) = self.resize_timer.take() {
                 timer.remove();
             }
-            if let Some(timer) = self.blink_timer.take() {
-                timer.remove();
+            for timer in [&self.blink_timer, &self.preview_timer] {
+                if let Some(timer) = timer.take() {
+                    timer.remove();
+                }
             }
         }
     }
@@ -638,6 +700,7 @@ mod imp {
             let Some((cols, rows)) = self.grid_for(width, height) else {
                 return;
             };
+            self.reflow(cols, rows);
             if self.requested.get() == (cols, rows) {
                 return;
             }
@@ -726,6 +789,77 @@ mod imp {
             let cols = ((width as f32 - options.padding_x * 2.0) / metrics.cell_width).floor();
             let rows = ((height as f32 - options.padding_y * 2.0) / metrics.cell_height).floor();
             Some((cols.clamp(2.0, 2000.0) as u16, rows.clamp(1.0, 1000.0) as u16))
+        }
+
+        /// Wraps the text anew for the widget's size, in a copy of the
+        /// terminal, while the server does not have that size yet.
+        fn reflow(&self, cols: u16, rows: u16) {
+            let owns = self.handlers().is_some_and(|handlers| (handlers.owns)());
+            let terminal = self.terminal.borrow();
+            let Some(terminal) = terminal
+                .as_ref()
+                .filter(|terminal| (terminal.cols(), terminal.rows()) != (cols, rows))
+                .filter(|_| owns && self.options.get().smooth_resizing)
+            else {
+                self.end_preview();
+                return;
+            };
+            let mut preview = self.preview.borrow_mut();
+            if preview.is_none() {
+                // The copy is at the bottom, and has no selection or matches.
+                let plain = terminal.viewport_at_bottom()
+                    && !terminal.has_selection()
+                    && !terminal.search_active()
+                    && self.copy.borrow().is_none();
+                if !plain || terminal.scrollbar().total > PREVIEW_ROWS {
+                    return;
+                }
+                // There is no copy in the middle of an escape sequence.
+                let Ok(copy) = terminal.try_copy() else {
+                    return;
+                };
+                *preview = Some(Preview {
+                    terminal: copy,
+                    render: None,
+                });
+                self.row_cache.borrow_mut().clear();
+            }
+            let metrics = self.metrics();
+            let resized = preview.as_mut().is_some_and(|preview| {
+                let (width, height) = (metrics.cell_width.round() as u32, metrics.cell_height.round() as u32);
+                preview.terminal.resize(cols, rows, width, height).is_ok()
+            });
+            drop(preview);
+            if !resized {
+                self.end_preview();
+                return;
+            }
+            if let Some(timer) = self.preview_timer.take() {
+                timer.remove();
+            }
+            let timer = glib::timeout_add_local_once(
+                PREVIEW_TIME,
+                glib::clone!(
+                    #[weak(rename_to = this)]
+                    self,
+                    move || {
+                        this.preview_timer.take();
+                        this.end_preview();
+                    }
+                ),
+            );
+            self.preview_timer.replace(Some(timer));
+        }
+
+        /// Shows the terminal as the server has it.
+        pub fn end_preview(&self) {
+            if let Some(timer) = self.preview_timer.take() {
+                timer.remove();
+            }
+            if self.preview.take().is_some() {
+                self.row_cache.borrow_mut().clear();
+                self.obj().queue_draw();
+            }
         }
 
         /// Tells the owner the size the widget has room for. With `force`, it
@@ -1043,6 +1177,7 @@ mod imp {
                     self.obj().primary_clipboard().set_text(&text);
                     if self.options.get().copy_on_select {
                         self.obj().clipboard().set_text(&text);
+                        self.flash_selection();
                     }
                 }
                 self.selection_changed();
@@ -1262,6 +1397,7 @@ mod imp {
                 TerminalItem::Snapshot(snapshot) => match Terminal::from_snapshot(&snapshot) {
                     Ok(terminal) => {
                         self.terminal.replace(Some(terminal));
+                        self.end_preview();
                         self.stop_scrolling();
                         self.row_cache.borrow_mut().clear();
                         self.exit_code.set(None);
@@ -1272,6 +1408,9 @@ mod imp {
                     if let Some(terminal) = self.terminal.borrow_mut().as_mut() {
                         terminal.write(&bytes);
                     }
+                    if let Some(preview) = self.preview.borrow_mut().as_mut() {
+                        preview.terminal.write(&bytes);
+                    }
                 }
                 TerminalItem::Message(RexMessage::Resize(resize)) => {
                     if let Some(terminal) = self.terminal.borrow_mut().as_mut()
@@ -1280,10 +1419,19 @@ mod imp {
                     {
                         tracing::warn!(%error, "could not resize the terminal");
                     }
+                    let agrees = self.preview.borrow().as_ref().is_some_and(|preview| {
+                        (preview.terminal.cols(), preview.terminal.rows()) == (resize.cols, resize.rows)
+                    });
+                    if agrees {
+                        self.end_preview();
+                    }
                 }
                 TerminalItem::Message(RexMessage::Theme(theme)) => {
                     if let Some(terminal) = self.terminal.borrow_mut().as_mut() {
                         apply_theme(terminal, &theme);
+                    }
+                    if let Some(preview) = self.preview.borrow_mut().as_mut() {
+                        apply_theme(&mut preview.terminal, &theme);
                     }
                     self.row_cache.borrow_mut().clear();
                 }
@@ -1300,8 +1448,13 @@ mod imp {
             let theme = self.theme();
             let shift = self.scroll_shift();
 
-            let mut terminal = self.terminal.borrow_mut();
-            let Some(terminal) = terminal.as_mut() else {
+            let (mut terminal, mut render) = (self.terminal.borrow_mut(), self.render.borrow_mut());
+            let mut preview = self.preview.borrow_mut();
+            let (terminal, render) = match preview.as_mut() {
+                Some(preview) => (Some(&mut preview.terminal), &mut preview.render),
+                None => (terminal.as_mut(), &mut *render),
+            };
+            let Some(terminal) = terminal else {
                 // Nothing has arrived yet. Show the theme's background.
                 if !self.options.get().clear_background {
                     snapshot.append_color(
@@ -1311,7 +1464,6 @@ mod imp {
                 }
                 return;
             };
-            let mut render = self.render.borrow_mut();
             if render.is_none() {
                 // The row below the viewport shows in part while the view is
                 // between two rows.
@@ -1338,6 +1490,11 @@ mod imp {
                 PaddingColor::Always => true,
             };
             let (grid_columns, grid_rows) = (render.cols(), render.rows());
+            let grid = (grid_columns, grid_rows);
+            if self.grid_for(widget.width(), widget.height()) != Some(grid) {
+                self.count_frame(|frames| &mut frames.misfit);
+            }
+            let jumps = self.drawn_grid.replace(grid) != grid || !terminal.viewport_at_bottom();
             let text_options = TextOptions {
                 bold: options.bold,
                 italic: options.italic,
@@ -1527,8 +1684,13 @@ mod imp {
                     cursor,
                     cursor_cell,
                     shift,
+                    jumps,
                 },
             );
+            if let Some(flash) = self.flash.borrow().as_ref() {
+                flash.draw(snapshot, self.now(), colors.foreground);
+                self.count_frame(|frames| &mut frames.flash);
+            }
             snapshot.restore();
             if shift > 0.0 {
                 snapshot.pop();
@@ -1544,6 +1706,7 @@ mod imp {
                 cursor,
                 cursor_cell,
                 shift,
+                jumps,
             } = over;
             let metrics = self.metrics();
             let options = self.options.get();
@@ -1603,12 +1766,106 @@ mod imp {
                     default
                 };
                 let shown = !blinking || self.blink_on.get();
+                let place = [rect.x(), rect.y(), rect.width(), rect.height()];
+                let way = self.follow_cursor(place, *jumps || !self.focused.get());
                 if !self.focused.get() {
                     draw_hollow_cursor(snapshot, &rect, &rgba(color, 1.0));
                 } else if shown {
-                    self.draw_cursor(snapshot, style, &rect, color, colors.background, cursor_cell.as_ref());
+                    let now = self.now();
+                    let head = way.area(now);
+                    if let Some(trail) = options.cursor_trail {
+                        let shape = |area| cursor_shape(style, area);
+                        if way.draw_trail(snapshot, trail, now, head, shape, (color, &colors.palette[..])) {
+                            self.count_frame(|frames| &mut frames.trail);
+                        }
+                    }
+                    if head == place {
+                        self.draw_cursor(snapshot, style, &rect, color, colors.background, cursor_cell.as_ref());
+                    } else {
+                        // The character belongs to the cell, not to a cursor
+                        // on its way there.
+                        self.count_frame(|frames| &mut frames.glide);
+                        let [x, y, width, height] = head;
+                        let rect = graphene::Rect::new(x, y, width, height);
+                        self.draw_cursor(snapshot, style, &rect, color, colors.background, None);
+                    }
                 }
             }
+        }
+
+        /// The time of the frame, in microseconds.
+        fn now(&self) -> i64 {
+            self.obj().frame_clock().map_or(0, |clock| clock.frame_time())
+        }
+
+        fn count_frame(&self, what: impl Fn(&mut Frames) -> &mut u32) {
+            let mut frames = self.frames.get();
+            *what(&mut frames) += 1;
+            self.frames.set(frames);
+        }
+
+        /// The cursor's way to its cell. With `jumps`, it is there at once.
+        fn follow_cursor(&self, place: Area, jumps: bool) -> Way {
+            let options = self.options.get();
+            let moves = (options.smooth_cursor || options.cursor_trail.is_some()) && !jumps && self.animates();
+            let way = match self.way.get() {
+                Some(way) if moves && way.ends_at(place) => way,
+                Some(way) if moves => way.go(place, self.now(), options.smooth_cursor),
+                _ => Way::at_rest(place),
+            };
+            self.way.set(Some(way));
+            if !way.is_over(self.now()) {
+                self.keep_drawing();
+            }
+            way
+        }
+
+        /// Draws each frame until nothing over the rows moves any more.
+        fn keep_drawing(&self) {
+            if self.ticking.replace(true) {
+                return;
+            }
+            self.obj().add_tick_callback(|widget, clock| {
+                let (this, now) = (widget.imp(), clock.frame_time());
+                if this.flash.borrow().as_ref().is_some_and(|flash| flash.is_over(now)) {
+                    this.flash.take();
+                }
+                widget.queue_draw();
+                if this.way.get().is_some_and(|way| !way.is_over(now)) || this.flash.borrow().is_some() {
+                    return glib::ControlFlow::Continue;
+                }
+                this.ticking.set(false);
+                glib::ControlFlow::Break
+            });
+        }
+
+        /// Lights up the selected text, which was just copied.
+        pub fn flash_selection(&self) {
+            if !self.options.get().copy_flash || !self.animates() {
+                return;
+            }
+            let (mut terminal, mut render) = (self.terminal.borrow_mut(), self.render.borrow_mut());
+            let (Some(terminal), Some(render)) = (terminal.as_mut(), render.as_mut()) else {
+                return;
+            };
+            if render.update(terminal).is_err() {
+                return;
+            }
+            let (metrics, options, rows) = (self.metrics(), self.options.get(), render.rows());
+            let mut areas: Vec<Area> = Vec::new();
+            render.for_each_row(|row| {
+                if let Some((start, end)) = row.selection().filter(|_| row.y() < rows) {
+                    areas.push([
+                        options.padding_x + f32::from(start) * metrics.cell_width,
+                        options.padding_y + f32::from(row.y()) * metrics.cell_height,
+                        f32::from(end.saturating_sub(start) + 1) * metrics.cell_width,
+                        metrics.cell_height,
+                    ]);
+                }
+            });
+            let began = self.now();
+            self.flash.replace(Some(Flash { areas, began }));
+            self.keep_drawing();
         }
 
         /// Tells the input method where the cursor is, when it moved.
@@ -1678,19 +1935,10 @@ mod imp {
             cell: Option<&CellData>,
         ) {
             let fill = rgba(color, 1.0);
-            let thickness = (rect.width() / 6.0).round().max(1.0);
             match style {
-                CursorStyle::Bar => {
-                    snapshot.append_color(
-                        &fill,
-                        &graphene::Rect::new(rect.x(), rect.y(), thickness, rect.height()),
-                    );
-                }
-                CursorStyle::Underline => {
-                    snapshot.append_color(
-                        &fill,
-                        &graphene::Rect::new(rect.x(), rect.y() + rect.height() - thickness, rect.width(), thickness),
-                    );
+                CursorStyle::Bar | CursorStyle::Underline => {
+                    let [x, y, width, height] = cursor_shape(style, [rect.x(), rect.y(), rect.width(), rect.height()]);
+                    snapshot.append_color(&fill, &graphene::Rect::new(x, y, width, height));
                 }
                 CursorStyle::BlockHollow => draw_hollow_cursor(snapshot, rect, &fill),
                 CursorStyle::Block => {
@@ -1747,6 +1995,16 @@ mod imp {
             attributes.insert(pango::AttrInt::new_style(pango::Style::Italic));
         }
         attributes
+    }
+
+    /// The part of a cell that a cursor of this style fills.
+    fn cursor_shape(style: CursorStyle, [x, y, width, height]: Area) -> Area {
+        let thickness = (width / 6.0).round().max(1.0);
+        match style {
+            CursorStyle::Bar => [x, y, thickness, height],
+            CursorStyle::Underline => [x, y + height - thickness, width, thickness],
+            CursorStyle::Block | CursorStyle::BlockHollow => [x, y, width, height],
+        }
     }
 
     fn draw_hollow_cursor(snapshot: &gtk::Snapshot, rect: &graphene::Rect, color: &gdk::RGBA) {
@@ -1974,6 +2232,9 @@ impl TerminalView {
         if !options.smooth_scrolling {
             self.imp().stop_scrolling();
         }
+        if !options.smooth_resizing {
+            self.imp().end_preview();
+        }
         if previous.cursor_blink != options.cursor_blink {
             self.imp().restart_blink();
         }
@@ -2040,6 +2301,16 @@ impl TerminalView {
         self.imp().stop_scrolling();
         self.imp().row_cache.borrow_mut().clear();
         self.queue_draw();
+    }
+
+    /// Lights up the selected text, which was just copied.
+    pub fn flash_selection(&self) {
+        self.imp().flash_selection();
+    }
+
+    /// How many frames showed something short, for tests.
+    pub fn frames(&self) -> Frames {
+        self.imp().frames.get()
     }
 
     /// The terminal's size in columns and rows, once the stream has started.
@@ -2269,6 +2540,7 @@ impl TerminalView {
         if let (Some(cursor), Some(terminal)) = (line, imp.terminal.borrow_mut().as_mut()) {
             terminal.select_line(cursor);
         }
+        imp.flash_selection();
         self.selection_text()
     }
 
@@ -2276,11 +2548,14 @@ impl TerminalView {
     pub fn copy_mode_copy_to_line_end(&self) -> Option<String> {
         let imp = self.imp();
         let cursor = imp.copy.borrow().as_ref().map(|copy| copy.cursor)?;
-        let mut terminal = imp.terminal.borrow_mut();
-        let terminal = terminal.as_mut()?;
+        let mut borrowed = imp.terminal.borrow_mut();
+        let terminal = borrowed.as_mut()?;
         let end = copy_mode::line_end(terminal, cursor.y).max(cursor.x);
         terminal.select_range(cursor, ghostty_vt::ScreenPoint { x: end, y: cursor.y }, false);
-        terminal.selection_text()
+        let text = terminal.selection_text();
+        drop(borrowed);
+        imp.flash_selection();
+        text
     }
 
     /// Adds a digit to the count for the next motion.

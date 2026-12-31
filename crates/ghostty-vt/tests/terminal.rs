@@ -404,3 +404,18 @@ fn highlights_matches_where_the_view_scrolls() {
     terminal.scroll(Scroll::Delta(1));
     assert_eq!(rows(&terminal), [0, 1, 2, 3]);
 }
+
+#[test]
+fn a_copy_is_on_its_own() {
+    let mut terminal = Terminal::new(20, 3).unwrap();
+    terminal.write(b"one two three four five");
+    let mut copy = terminal.try_copy().unwrap();
+    assert_eq!(copy.plain_text().unwrap(), terminal.plain_text().unwrap());
+    copy.resize(9, 3, 8, 16).unwrap();
+    copy.write(b" six");
+    assert_eq!((copy.cols(), terminal.cols()), (9, 20));
+    assert!(!terminal.plain_text().unwrap().contains("six"));
+    // In the middle of an escape sequence, there is no copy.
+    terminal.write(b"\x1b[3");
+    assert!(terminal.try_copy().is_err());
+}

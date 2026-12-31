@@ -25,6 +25,7 @@ use crate::pane::{Pane, PaneAction};
 use crate::rows::{self, SidebarItem, SidebarLook, SidebarRow, TabButton, TabInfo, TabKey};
 use crate::settings::{ColorScheme, SIDEBAR_WIDTHS, Settings};
 use crate::style;
+use crate::terminal::cursor::Trail;
 use crate::terminal::{Handlers, Input, Options, PaddingColor, SelectionColor, Spacing};
 use crate::theme::{self, TerminalTheme};
 
@@ -1314,6 +1315,12 @@ impl App {
             copy_on_select: settings.copy_on_select,
             open_links: settings.open_links,
             smooth_scrolling: settings.smooth_scrolling,
+            smooth_resizing: settings.smooth_resizing,
+            smooth_cursor: settings.smooth_cursor,
+            cursor_trail: settings
+                .cursor_effects
+                .then(|| Trail::from_name(&settings.cursor_effect)),
+            copy_flash: settings.copy_flash,
         }
     }
 
@@ -2714,6 +2721,18 @@ impl App {
                 }
             }),
             resize: Box::new(resize),
+            owns: Box::new({
+                let (host, session_id, block_id) = (host.clone(), session_id.to_owned(), block_id.to_owned());
+                move || {
+                    let client_id = host.client_id();
+                    let session = host.session(&session_id);
+                    client_id.is_some()
+                        && session.is_some_and(|session| {
+                            let mut blocks = session.view.windows.iter().flat_map(WindowView::blocks);
+                            blocks.any(|block| block.block_id == block_id && block.owner == client_id)
+                        })
+                }
+            }),
             open_link: Box::new({
                 let weak = weak.clone();
                 move |link| {
@@ -3343,7 +3362,14 @@ impl App {
                     ]
                 });
                 let (cell_width, cell_height) = pane.terminal.cell_size();
+                let frames = pane.terminal.frames();
                 json!({
+                    "frames": {
+                        "misfit": frames.misfit,
+                        "glide": frames.glide,
+                        "trail": frames.trail,
+                        "flash": frames.flash,
+                    },
                     "bounds": bounds,
                     "cell_width": cell_width,
                     "cell_height": cell_height,

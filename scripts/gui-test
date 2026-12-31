@@ -1505,6 +1505,90 @@ def test_floating_panes(h):
     h.until("a new floating terminal", lambda: floating_layer(h, session_id) is not None)
 
 
+def test_smooth_resizing(h):
+    """Text wraps anew in the frame in which a pane changes size, and then the server's terminal takes over."""
+    session_id, first = h.fresh_session("smooth-resizing")
+    setting = "client.setting."
+    # Only the size changes here, not the place.
+    h.do(setting + "interface.animation.style", {"value": "off"})
+    h.enter("printf 'word%s ' $(seq 60); echo")
+    h.until("the output", lambda: "word60" in h.text(first))
+    wide = h.pane(first)["columns"]
+
+    def misfits():
+        return h.pane(first)["frames"]["misfit"]
+
+    def split_and_close():
+        """Makes the pane narrow and wide again. Gives the frames in which its text did not fit."""
+        before = misfits()
+        h.do("pane.split.right")
+        h.until("a narrow pane", lambda: h.pane(first)["columns"] < wide * 0.7)
+        expect(h.capture(session_id, first).split() == h.text(first).split(), "the app and the server differ")
+        h.do("pane.close")
+        h.until("a wide pane", lambda: len(h.blocks(session_id)[0]) == 1 and h.pane(first)["columns"] == wide)
+        time.sleep(0.2)
+        return misfits() - before
+
+    try:
+        expect((late := split_and_close()) == 0, f"the text did not fit the pane in {late} frames")
+        # Output that comes while the size changes is there in the end.
+        h.enter("for i in $(seq 40); do echo line-$i; sleep 0.01; done")
+        h.do("pane.split.right")
+        h.until("the last line", lambda: "line-40" in h.text(first))
+        time.sleep(0.3)
+        expect(h.capture(session_id, first).split() == h.text(first).split(), "output was lost")
+        h.do("pane.close")
+        h.until("one wide pane", lambda: len(h.blocks(session_id)[0]) == 1 and h.pane(first)["columns"] == wide)
+        h.do(setting + "terminal.resizing.smooth", {"value": False})
+        expect(split_and_close() > 0, "the setting changes nothing")
+    finally:
+        h.do(setting + "terminal.resizing.smooth", {"value": True})
+        h.do(setting + "interface.animation.style", {"value": "snappy"})
+
+
+def test_cursor_motion(h):
+    """The cursor glides and leaves a trail, and copied text lights up, when the settings ask for it."""
+    _, block_id = h.fresh_session("cursor-motion")
+    setting = "client.setting.terminal."
+
+    def frames(what):
+        return h.pane(block_id)["frames"][what]
+
+    def jump():
+        """Sends the cursor to another row, and back to the prompt."""
+        h.enter("printf '\\e[12;40H'; sleep 0.15; clear")
+        time.sleep(0.7)
+
+    jump()
+    expect(frames("glide") == frames("trail") == 0, "the cursor moves without the settings")
+    try:
+        h.do(setting + "cursor.smooth", {"value": True})
+        jump()
+        h.until("the cursor to glide", lambda: frames("glide") > 0)
+        expect(frames("trail") == 0, "a trail without the setting")
+        h.do(setting + "cursor.smooth", {"value": False})
+        h.do(setting + "cursor.shaders", {"value": True})
+        glides = frames("glide")
+        for effect in ("warp", "comet", "blaze_no_trail", "rainbow"):
+            h.do(setting + "cursor.shader", {"value": effect})
+            before = frames("trail")
+            jump()
+            expect(frames("trail") > before, f"the effect {effect} shows nothing")
+        expect(frames("glide") == glides, "the cursor glides with only an effect")
+
+        h.do(setting + "selection.play_animation_on_copy", {"value": True})
+        h.enter("echo copy-this")
+        h.until("the output", lambda: "\ncopy-this\n" in h.text(block_id) + "\n")
+        h.do("pane.select_all")
+        h.until("a selection", lambda: h.pane(block_id)["selection"])
+        h.do("pane.copy")
+        h.until("the copied text to light up", lambda: frames("flash") > 0)
+    finally:
+        for name, value in (("cursor.smooth", False), ("cursor.shaders", False), ("cursor.shader", "warp"),
+                            ("selection.play_animation_on_copy", False)):
+            h.do(setting + name, {"value": value})
+
+
 def test_drag_panes(h):
     """A pane that is dragged by its header onto another swaps with it, or goes beside it."""
     session_id, first = h.fresh_session("drag-panes")
@@ -4557,6 +4641,8 @@ TESTS = [
     ("search-follows-output", test_search_follows_output),
     ("program-copy", test_program_copy),
     ("floating-panes", test_floating_panes),
+    ("smooth-resizing", test_smooth_resizing),
+    ("cursor-motion", test_cursor_motion),
     ("drag-panes", test_drag_panes),
     ("drag-pane-to-tab", test_drag_pane_to_tab),
     ("grab-pane", test_grab_pane),

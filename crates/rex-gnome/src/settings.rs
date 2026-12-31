@@ -228,6 +228,15 @@ pub struct Settings {
     pub open_links: bool,
     /// Whether terminals scroll by pixels, not by whole lines.
     pub smooth_scrolling: bool,
+    /// Whether text wraps anew in the frame in which a pane changes size.
+    pub smooth_resizing: bool,
+    /// Whether the cursor glides from one cell to the next.
+    pub smooth_cursor: bool,
+    /// Whether the cursor leaves a trail, and which.
+    pub cursor_effects: bool,
+    pub cursor_effect: String,
+    /// Whether copied text lights up for a moment.
+    pub copy_flash: bool,
     /// What happens to a link that opens another app: `ask`, `always`, or
     /// `never`.
     pub custom_schemes: String,
@@ -338,6 +347,11 @@ impl Default for Settings {
             key_hints: true,
             open_links: true,
             smooth_scrolling: true,
+            smooth_resizing: true,
+            smooth_cursor: false,
+            cursor_effects: false,
+            cursor_effect: "warp".to_owned(),
+            copy_flash: false,
             custom_schemes: "ask".to_owned(),
             recent_paths: true,
             prefer_generated_titles: true,
@@ -1166,6 +1180,47 @@ pub static DEFS: &[SettingDef] = &[
         &[("ask", "Ask"), ("always", "Always Open"), ("never", "Never Open")]
     ),
     flag!(
+        "terminal.cursor.smooth",
+        "Smooth Movement",
+        "The cursor glides from one place to the next.",
+        TERMINAL,
+        "smooth-cursor",
+        smooth_cursor
+    ),
+    flag!(
+        "terminal.cursor.shaders",
+        "Cursor Effects",
+        "The cursor leaves a trail when it jumps.",
+        TERMINAL,
+        "cursor-effects",
+        cursor_effects
+    ),
+    choice!(
+        "terminal.cursor.shader",
+        "Cursor Effect",
+        "The trail that the cursor leaves.",
+        TERMINAL,
+        "cursor-effect",
+        cursor_effect,
+        crate::terminal::cursor::Trail::CHOICES
+    ),
+    flag!(
+        "terminal.resizing.smooth",
+        "Smooth Resizing",
+        "Text wraps anew in the frame in which a pane changes size, without waiting for the server.",
+        TERMINAL,
+        "smooth-resizing",
+        smooth_resizing
+    ),
+    flag!(
+        "terminal.selection.play_animation_on_copy",
+        "Play Animation on Copy",
+        "Copied text lights up for a moment.",
+        TERMINAL,
+        "copy-animation",
+        copy_flash
+    ),
+    flag!(
         "terminal.scrolling.smooth",
         "Smooth Scrolling",
         "Scroll by pixels, not by whole lines.",
@@ -1689,6 +1744,11 @@ mod tests {
             cursor_blink: "fast".to_owned(),
             open_links: false,
             smooth_scrolling: false,
+            smooth_resizing: false,
+            smooth_cursor: true,
+            cursor_effects: true,
+            cursor_effect: "comet".to_owned(),
+            copy_flash: true,
             close_empty_sessions: false,
             toolbar_layout: "right".to_owned(),
             toolbar_size: "compact".to_owned(),
