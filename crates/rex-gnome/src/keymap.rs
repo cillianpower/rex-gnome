@@ -54,6 +54,15 @@ pub struct Hint {
     pub title: String,
 }
 
+/// What a key does already, when a person wants it for something else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Clash {
+    /// It runs an action, by its title.
+    Runs(String),
+    /// It is the first key of sequences. The title is of one that they run.
+    Starts(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Mode {
     /// Whether keys the mode doesn't bind are dropped while it's active.
@@ -308,13 +317,45 @@ impl Keymap {
         hints
     }
 
+    /// What a key does already, other than run the action.
+    pub fn clash(&self, key: &Spelling, action: &str, args: &Value) -> Option<Clash> {
+        let pressed = std::slice::from_ref(key);
+        match self.lookup(None, pressed) {
+            Lookup::Run(binding) if binding.action != action || binding.args != *args => {
+                Some(Clash::Runs(self.title_of(&binding.action, &binding.args)))
+            }
+            Lookup::Pending => Some(Clash::Starts(
+                self.hints(None, pressed)
+                    .into_iter()
+                    .next()
+                    .map(|hint| hint.title)
+                    .unwrap_or_default(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether another binding is tried before this one, and takes its keys.
+    /// The server lists both.
+    fn is_shadowed(&self, index: usize) -> bool {
+        let keys = &self.bindings[index].keys;
+        self.bindings[..index].iter().any(|earlier| {
+            earlier.mode.is_none()
+                && (keys.starts_with(&earlier.keys) || earlier.keys.starts_with(keys))
+                && self.is_available(&earlier.action)
+        })
+    }
+
     /// The keys that run an action, written for people, such as
     /// `Ctrl+Shift+T`. Empty when no key outside a mode runs it.
     pub fn shortcut_for(&self, action: &str, args: &Value) -> String {
         self.bindings
             .iter()
-            .find(|binding| binding.mode.is_none() && binding.action == action && binding.args == *args)
-            .map(|binding| {
+            .enumerate()
+            .find(|(index, binding)| {
+                binding.mode.is_none() && binding.action == action && binding.args == *args && !self.is_shadowed(*index)
+            })
+            .map(|(_, binding)| {
                 binding
                     .keys
                     .iter()
@@ -463,6 +504,31 @@ mod tests {
         assert!(!keymap.is_server_action("pane.unheard_of"));
         let titles: Vec<&str> = keymap.server_actions().map(|action| action.title.as_str()).collect();
         assert_eq!(titles, ["Open Dev Layout", "Reset Terminal"]);
+    }
+
+    #[test]
+    fn says_what_a_key_does_already() {
+        let keymap = Keymap::from_result(&json!({"bindings": [
+            {"keys": ["ctrl+shift+n"], "action": "client.tab.new"},
+            {"keys": ["alt+2"], "action": "client.tab.goto", "args": {"index": 2}},
+            {"keys": ["ctrl+b", "c"], "action": "pane.zoom"},
+            {"keys": ["ctrl+shift+n"], "action": "session.new"},
+            {"keys": ["ctrl+shift+m"], "action": "session.new"},
+            {"keys": ["ctrl+b"], "action": "pane.close"},
+        ]}));
+        let clash = |spelling: &str, action: &str| keymap.clash(&key(spelling), action, &Value::Null);
+        assert_eq!(
+            clash("ctrl+shift+n", "session.new"),
+            Some(Clash::Runs("New Tab".to_owned()))
+        );
+        assert_eq!(clash("ctrl+shift+n", "client.tab.new"), None);
+        assert_eq!(clash("ctrl+shift+x", "client.tab.new"), None);
+        assert!(matches!(clash("alt+2", "client.tab.goto"), Some(Clash::Runs(_))));
+        assert!(matches!(clash("ctrl+b", "client.tab.new"), Some(Clash::Starts(title)) if !title.is_empty()));
+        // An action does not show a key that another one took.
+        assert_eq!(keymap.shortcut_for("session.new", &Value::Null), "Ctrl+Shift+M");
+        assert_eq!(keymap.shortcut_for("pane.close", &Value::Null), "");
+        assert_eq!(keymap.shortcut_for("pane.zoom", &Value::Null), "Ctrl+B C");
     }
 
     #[test]

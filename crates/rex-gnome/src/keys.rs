@@ -488,25 +488,31 @@ pub fn spelling_of(keycode: u32, unshifted: Option<gdk::Key>, state: gdk::Modifi
     }
 }
 
+/// What a pressed key types without shift.
+pub fn unshifted(event: &gdk::KeyEvent) -> gdk::Key {
+    event
+        .display()
+        .and_then(|display| {
+            let entries = display.map_keycode(event.keycode())?;
+            entries
+                .iter()
+                .find(|(key, _)| key.group() as u32 == event.layout() && key.level() == 0)
+                .or_else(|| entries.iter().find(|(key, _)| key.level() == 0))
+                .map(|(_, keyval)| *keyval)
+        })
+        // Without a keymap entry, fall back on the key as pressed.
+        .unwrap_or_else(|| event.keyval().to_lower())
+}
+
 /// Spells a key press for matching against bindings. `None` for a press of
 /// a modifier key by itself.
 pub fn spelling(event: &gdk::KeyEvent) -> Option<Spelling> {
     if event.is_modifier() {
         return None;
     }
-    let keycode = event.keycode();
-    let unshifted = event.display().and_then(|display| {
-        let entries = display.map_keycode(keycode)?;
-        entries
-            .iter()
-            .find(|(key, _)| key.group() as u32 == event.layout() && key.level() == 0)
-            .or_else(|| entries.iter().find(|(key, _)| key.level() == 0))
-            .map(|(_, keyval)| *keyval)
-    });
-    // Without a keymap entry, fall back on the key as pressed.
     Some(spelling_of(
-        keycode,
-        unshifted.or_else(|| Some(event.keyval().to_lower())),
+        event.keycode(),
+        Some(unshifted(event)),
         event.modifier_state(),
     ))
 }

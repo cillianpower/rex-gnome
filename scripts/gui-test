@@ -1835,6 +1835,83 @@ def test_shortcuts_in_settings(h):
         h.do("client.config.reload")
 
 
+def test_shortcut_in_use(h):
+    """Recording a key that is in use says what it runs, and asks first."""
+    h.fresh_session("keys-in-use")
+    path = os.path.join(h.dir, "config", "rex-gnome", "keys.json")
+
+    def rows():
+        return h.state()["shortcut_rows"]
+
+    def text():
+        return " ".join(h.state()["dialog_text"] or [])
+
+    def open_recorder(action):
+        state = h.state()
+        left, top = state["surface_offset"]
+        x, y, width, height = state["shortcut_rows"][action]["change"]
+        h.click(left + x + width / 2, top + y + height / 2)
+        h.until("the recording dialog", lambda: "Press the keys" in text())
+
+    def settings():
+        h.until("Settings to be in front again", lambda: h.state()["dialog_title"] == "Settings")
+
+    try:
+        h.do("client.settings", {"section": "shortcuts"})
+        h.until("the rows of the shortcuts", rows)
+        time.sleep(0.5)
+        before = rows()
+        first, second = sorted(before, key=lambda action: before[action]["change"][1])[:2]
+        split = before["pane.split.right"]["keys"]
+        expect(split == "Ctrl+Shift+O", f"Split Pane Right has the key {split}")
+
+        open_recorder(first)
+        h.key("ctrl+shift+o")
+        h.until("the question about Split Pane Right",
+                lambda: "Ctrl+Shift+O Is in Use" in text() and "It runs Split Pane Right." in text())
+        h.shot("shortcut-in-use")
+        expect(not os.path.exists(path), "the key was saved before the answer")
+        # A key that starts a sequence of init.lua asks too, and Escape leaves all as it was.
+        h.key("ctrl+b")
+        h.until("the question about the sequence", lambda: "It starts a key sequence" in text())
+        h.key("Escape")
+        settings()
+        expect(rows()[first]["keys"] == before[first]["keys"] and not os.path.exists(path), "Escape saved a key")
+
+        # Enter takes the key, and Split Pane Right no longer shows it.
+        open_recorder(first)
+        h.key("ctrl+shift+o")
+        h.until("the question", lambda: "It runs Split Pane Right." in text())
+        h.key("Return")
+        settings()
+        h.until("the row to show the key", lambda: rows()[first]["keys"] == "Ctrl+Shift+O")
+        expect(rows()["pane.split.right"]["keys"] != "Ctrl+Shift+O", "Split Pane Right still shows the key it lost")
+
+        # Another action takes the recorded key, and the first gets its own back.
+        open_recorder(second)
+        h.key("ctrl+shift+o")
+        h.until("the question about the first action", lambda: "Is in Use" in text())
+        h.key("Return")
+        settings()
+        h.until("the second row to show the key", lambda: rows()[second]["keys"] == "Ctrl+Shift+O")
+        expect(rows()[first] == before[first], "the first action did not get its default keys back")
+
+        # A free key after the question needs no answer. Split Pane Right has its key again.
+        open_recorder(second)
+        h.key("ctrl+shift+k")
+        h.until("the question", lambda: "Is in Use" in text())
+        h.key("ctrl+alt+b")
+        settings()
+        h.until("the second row to show the free key", lambda: rows()[second]["keys"] == "Ctrl+Alt+B")
+        h.until("Split Pane Right to have its key again", lambda: rows()["pane.split.right"]["keys"] == split)
+        h.key("Escape")
+        h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+        h.do("client.config.reload")
+
+
 def test_theme_import(h):
     """Imports an iTerm color file as a theme."""
     session_id, block_id = h.fresh_session("import")
@@ -3751,10 +3828,12 @@ def test_hidpi(h):
 
 
 @contextlib.contextmanager
-def wayland_app(h, label, *tools):
+def wayland_app(h, label, *tools, config="", **extra):
     """Runs the app on a private Wayland display, and shows a new session.
 
     Gives the path of the display's socket, the session, and its block.
+    `config` is more for Sway's configuration, and `extra` is more for the
+    app's environment.
     """
     for tool in ("sway", *tools):
         if not shutil.which(tool):
@@ -3768,7 +3847,7 @@ def wayland_app(h, label, *tools):
     runtime = os.path.join(h.dir, "wayland")
     os.mkdir(runtime, 0o700)
     with open(os.path.join(h.dir, "sway.conf"), "w") as file:
-        file.write("output HEADLESS-1 resolution 1280x800\ndefault_border none\nxwayland disable\n")
+        file.write("output HEADLESS-1 resolution 1280x800\ndefault_border none\nxwayland disable\n" + config)
     env = dict(os.environ, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman",
                XDG_RUNTIME_DIR=runtime)
     env.pop("WAYLAND_DISPLAY", None)
@@ -3781,7 +3860,7 @@ def wayland_app(h, label, *tools):
 
     display = h.until("the compositor to start", socket_path)
     try:
-        app_env = h.app_env(GDK_BACKEND="wayland", WAYLAND_DISPLAY=display)
+        app_env = h.app_env(GDK_BACKEND="wayland", WAYLAND_DISPLAY=display, **extra)
         app_env.pop("DISPLAY", None)
         h.spawn("app", [APP], env=app_env)
         h.until("the app to connect", lambda: h.state()["hosts"][0]["state"] == "connected", timeout=15)
@@ -3899,6 +3978,50 @@ def test_wayland_keyboard(h):
         wtype("-k", "Return")
         h.until("a command chosen in the palette to run", lambda: len(h.blocks(session_id)[0]) == 2)
         h.shot("wayland")
+
+
+def test_desktop_shortcut(h):
+    """The recorder gets a key that the desktop takes, says so, and gives the desktop its keys back."""
+    taken = os.path.join(h.dir, "taken")
+    niri = os.path.join(h.dir, "config", "niri")
+    os.makedirs(niri)
+    with open(os.path.join(niri, "config.kdl"), "w") as file:
+        file.write('include "keys.kdl"\n')
+    with open(os.path.join(niri, "keys.kdl"), "w") as file:
+        file.write('binds {\n    Mod+T hotkey-overlay-title="Open a Terminal" { spawn "foot"; }\n}\n')
+    # Sway stands in for niri: it takes the key, and the app reads niri's file.
+    try:
+        with wayland_app(h, "desktop-key", "wtype", config=f"bindsym Mod4+t exec touch {taken}\n",
+                         NIRI_SOCKET="/nonexistent") as (display, _, _):
+            def wtype(*args):
+                subprocess.run(["wtype", "-s", "250", *args], env=dict(os.environ, WAYLAND_DISPLAY=display),
+                               check=True, timeout=15)
+                time.sleep(0.1)
+
+            def super_t():
+                wtype("-M", "logo", "-k", "t", "-m", "logo")
+
+            super_t()
+            h.until("the desktop to take the key", lambda: os.path.exists(taken))
+            os.remove(taken)
+
+            wtype("-M", "ctrl", "-M", "shift", "-k", "p", "-m", "shift", "-m", "ctrl")
+            h.until("the palette", lambda: h.state()["palette_open"])
+            wtype("split pane best fit")
+            h.until("the action to be found", lambda: h.state()["palette_rows"][:1] == ["Split Pane Best Fit"])
+            wtype("-M", "ctrl", "-k", "Return", "-m", "ctrl")
+            h.until("the recording dialog", lambda: h.state()["dialog_text"])
+            super_t()
+            h.until("the dialog to name niri and what it does",
+                    lambda: "niri uses it for “Open a Terminal”" in h.state()["dialog_text"][1])
+            h.shot("desktop-shortcut")
+            expect(not os.path.exists(taken), "the desktop took the key while the app recorded")
+            wtype("-k", "Escape")
+            h.until("the dialog to close", lambda: not h.state()["dialog_open"])
+            super_t()
+            h.until("the desktop to have its key again", lambda: os.path.exists(taken))
+    finally:
+        shutil.rmtree(niri)
 
 
 def test_touchpad(h):
@@ -4040,6 +4163,7 @@ TESTS = [
     ("windows-and-dialogs", test_windows_and_dialogs),
     ("recorded-shortcut", test_recorded_shortcut),
     ("shortcuts-in-settings", test_shortcuts_in_settings),
+    ("shortcut-in-use", test_shortcut_in_use),
     ("theme-import", test_theme_import),
     ("scrolling", test_scrolling),
     ("sidebar-and-hosts", test_sidebar_and_hosts),
@@ -4071,6 +4195,7 @@ TESTS = [
     ("network-hosts", test_network_hosts),
     ("hidpi", test_hidpi),
     ("wayland-keyboard", test_wayland_keyboard),
+    ("desktop-shortcut", test_desktop_shortcut),
     ("touchpad", test_touchpad),
     ("new-tab-without-session", test_new_tab_without_session),
     # Last, because it restarts the server.

@@ -25,6 +25,9 @@
 ### Settings
 
 - Settings stays open when you change a shortcut in Settings > Shortcuts, or go back to its default keys. The row shows the new keys, and the list stays where it was. Before, Settings closed after each change.
+- Recording a shortcut asks first when the key is in use. It says which action the key runs, or that the key starts a key sequence. Press Enter to use the key anyway, or press other keys.
+- On niri, recording a shortcut also asks when niri takes the key, and says what niri does with it. niri leaves its keys alone while the app records.
+- An action no longer shows a key that another action took. Before, both actions showed it.
 
 ### Toolbar
 

@@ -277,6 +277,9 @@ These are documented, but cost time when missed.
 - `client.keymap` takes `overrides`, layers of recorded shortcuts above
   `init.lua`. The app sends the ones recorded in Settings there, with a
   removal for each default key they replace.
+- `client.keymap` returns a binding also when one above it has the same key.
+  The first in the list is the one that runs. In a layer, that is the one
+  that the client wrote last.
 - A `defaults` layer can't declare a mode exclusive. Copy mode's keys come
   in that layer, so the app treats the `copy_mode` mode as exclusive itself.
 - `focus_history.reverse` goes back through focus changes, and its `cursor`

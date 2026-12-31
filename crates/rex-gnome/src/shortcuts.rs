@@ -50,7 +50,14 @@ pub fn save(recorded: &[Recorded]) {
 /// An empty key forgets the recording, so the default keys work again.
 pub fn set(action: &str, args: &Value, key: &str) {
     let mut recorded = load();
-    recorded.retain(|entry| !(entry.action == action && entry.args == *args));
+    replace(&mut recorded, action, args, key);
+    save(&recorded);
+}
+
+fn replace(recorded: &mut Vec<Recorded>, action: &str, args: &Value, key: &str) {
+    // One key runs one action. The action that loses it gets its default
+    // keys back.
+    recorded.retain(|entry| !(entry.action == action && entry.args == *args) && entry.key != key);
     if !key.is_empty() {
         recorded.push(Recorded {
             action: action.to_owned(),
@@ -58,7 +65,6 @@ pub fn set(action: &str, args: &Value, key: &str) {
             key: key.to_owned(),
         });
     }
-    save(&recorded);
 }
 
 /// The recorded shortcuts as `client.keymap`'s `overrides`: each binds its
@@ -85,6 +91,21 @@ pub fn overrides_layer(recorded: &[Recorded]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_runs_one_action() {
+        let mut recorded = Vec::new();
+        replace(&mut recorded, "client.tab.new", &Value::Null, "ctrl+alt+t");
+        replace(&mut recorded, "session.new", &Value::Null, "ctrl+alt+n");
+        replace(&mut recorded, "session.new", &Value::Null, "ctrl+alt+t");
+        let keys: Vec<(&str, &str)> = recorded
+            .iter()
+            .map(|entry| (entry.action.as_str(), entry.key.as_str()))
+            .collect();
+        assert_eq!(keys, [("session.new", "ctrl+alt+t")]);
+        replace(&mut recorded, "session.new", &Value::Null, "");
+        assert!(recorded.is_empty());
+    }
 
     #[test]
     fn replaces_the_default_keys() {

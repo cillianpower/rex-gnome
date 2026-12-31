@@ -45,6 +45,8 @@ Select a command in the command palette and press Ctrl+Return. Then press the ne
 
 You can also use **Settings > Shortcuts**, which stays open while you change more than one.
 
+If the key is in use, the app says what it runs and asks first. On niri, the app also knows the keys that niri takes.
+
 ## The Quick Terminal
 
 The quick terminal has no default key. To add one, open **GNOME Settings > Keyboard > Custom Shortcuts** and bind this command:

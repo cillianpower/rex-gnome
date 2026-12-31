@@ -3341,6 +3341,15 @@ impl App {
             .collect();
         state["tab_close_gaps"] = json!(self.tab_close_gaps());
         state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));
+        state["dialog_text"] = json!(
+            self.window
+                .visible_dialog()
+                .and_downcast::<adw::AlertDialog>()
+                .map(|dialog| [
+                    dialog.heading().unwrap_or_default().to_string(),
+                    dialog.body().to_string()
+                ])
+        );
         state["shortcut_rows"] = crate::preferences::shortcut_rows_state(self);
         let place = |widget: &gtk::Widget| {
             let bounds = widget.compute_bounds(&self.window)?;

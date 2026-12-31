@@ -4,6 +4,7 @@
 //! Most rows are made from the table in `settings.rs`. The lists below say
 //! which settings each section shows.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -11,7 +12,10 @@ use gtk::glib;
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::desktop_keys::DesktopKeys;
 use crate::host::{Address, ConnectionState};
+use crate::keymap::Clash;
+use crate::keys::Spelling;
 use crate::settings::{self, Kind, Settings, StatusActivity};
 use crate::theme;
 
@@ -786,13 +790,85 @@ fn is_modifier(key: gtk::gdk::Key) -> bool {
     .contains(&key)
 }
 
-/// Waits for a key, and makes it the action's shortcut.
-pub fn record_shortcut(app: &Rc<App>, parent: &gtk::Widget, action: &'static str, title: &str) {
+/// Why a key may be a bad choice for an action: the desktop takes it, or it
+/// does something else already.
+fn shortcut_problem(
+    app: &App,
+    desktop: Option<&DesktopKeys>,
+    event: &gtk::gdk::KeyEvent,
+    spelling: &Spelling,
+    action: &str,
+    title: &str,
+) -> Option<String> {
+    if let Some(desktop) = desktop
+        && let Some(taken) = desktop.find(&[crate::keys::unshifted(event), event.keyval()], event.modifier_state())
+    {
+        let name = desktop.desktop;
+        let purpose = match taken.title.as_str() {
+            "" => String::new(),
+            title => format!(" for “{title}”"),
+        };
+        return Some(format!(
+            "{name} uses it{purpose}, so it does not reach this app. To use it here, remove it from the settings of {name}."
+        ));
+    }
+    let title = title.trim_end_matches('…');
+    match app.keymap().clash(spelling, action, &Value::Null)? {
+        Clash::Runs(other) => Some(format!(
+            "It runs {other}. If you use it for {title}, it does not run {other} any more."
+        )),
+        Clash::Starts(other) => Some(format!(
+            "It starts a key sequence, such as the one for {other}. If you use it for {title}, the sequence does not work any more."
+        )),
+    }
+}
+
+/// Waits for a key, and makes it the action's shortcut. Asks first when the
+/// key is in use.
+pub fn record_shortcut(app: &Rc<App>, parent: &gtk::Widget, action: &'static str, title: &'static str) {
+    use gtk::gdk;
+
     let prompt = adw::AlertDialog::new(
         Some(&format!("Shortcut for {title}")),
         Some("Press the keys, or Escape to cancel. Backspace removes the recorded keys."),
     );
     prompt.add_response("cancel", "Cancel");
+
+    // A key that the desktop takes does not come here, and its action runs
+    // in the middle of the recording. So the desktop is asked to leave the
+    // keys alone, but only where the app can tell which ones it takes.
+    // Elsewhere, a key would seem to work here and never work again.
+    let desktop = DesktopKeys::load();
+    if desktop.is_some()
+        && let Some(toplevel) = app.window.surface().and_downcast::<gdk::Toplevel>()
+    {
+        toplevel.inhibit_system_shortcuts(None::<&gdk::Event>);
+        prompt.connect_closed(move |_| toplevel.restore_system_shortcuts());
+    }
+
+    let weak = Rc::downgrade(app);
+    let save = Rc::new(move |spelling: &str| {
+        crate::shortcuts::set(action, &Value::Null, spelling);
+        if let Some(app) = weak.upgrade() {
+            app.reload_keymaps();
+            app.toast(&if spelling.is_empty() {
+                "Removed the recorded shortcut".to_owned()
+            } else {
+                format!("{} now runs {action}", crate::keys::display_key(spelling))
+            });
+        }
+    });
+    // The key that is in use, until the person decides.
+    let asked: Rc<RefCell<Option<String>>> = Rc::default();
+    prompt.connect_response(Some("use"), {
+        let (asked, save) = (asked.clone(), save.clone());
+        move |_, _| {
+            if let Some(spelling) = asked.take() {
+                save(&spelling);
+            }
+        }
+    });
+
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(app);
@@ -802,33 +878,69 @@ pub fn record_shortcut(app: &Rc<App>, parent: &gtk::Widget, action: &'static str
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |controller, key, _, state| {
-            let modifiers = state & gtk::accelerator_get_default_mod_mask();
             if is_modifier(key) {
                 return glib::Propagation::Stop;
             }
-            if modifiers.is_empty() && key == gtk::gdk::Key::Escape {
-                prompt.close();
-                return glib::Propagation::Stop;
-            }
-            let spelling = if modifiers.is_empty() && key == gtk::gdk::Key::BackSpace {
-                Some(String::new())
-            } else {
-                controller
-                    .current_event()
-                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-                    .and_then(|event| crate::keys::spelling(&event))
-                    .and_then(|spelling| spelling.preferred().map(str::to_owned))
-            };
-            if let Some(spelling) = spelling {
-                crate::shortcuts::set(action, &Value::Null, &spelling);
-                if let Some(app) = weak.upgrade() {
-                    app.reload_keymaps();
-                    app.toast(&if spelling.is_empty() {
-                        "Removed the recorded shortcut".to_owned()
-                    } else {
-                        format!("{} now runs {action}", crate::keys::display_key(&spelling))
-                    });
+            if (state & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                match key {
+                    gdk::Key::Escape => {
+                        prompt.close();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::BackSpace => {
+                        save("");
+                        prompt.close();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter if asked.borrow().is_some() => {
+                        if let Some(spelling) = asked.take() {
+                            save(&spelling);
+                        }
+                        prompt.close();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
                 }
+            }
+            let event = controller
+                .current_event()
+                .and_then(|event| event.downcast::<gdk::KeyEvent>().ok());
+            let Some(event) = event else {
+                return glib::Propagation::Stop;
+            };
+            let Some(spelling) = crate::keys::spelling(&event) else {
+                return glib::Propagation::Stop;
+            };
+            let Some(preferred) = spelling.preferred() else {
+                return glib::Propagation::Stop;
+            };
+            let problem = weak
+                .upgrade()
+                .and_then(|app| shortcut_problem(&app, desktop.as_ref(), &event, &spelling, action, title));
+            if let Some(problem) = problem {
+                prompt.set_heading(Some(&format!("{} Is in Use", crate::keys::display_key(preferred))));
+                prompt.set_body(&format!(
+                    "{problem}\n\nPress Enter to use it anyway, or press other keys."
+                ));
+                if !prompt.has_response("use") {
+                    prompt.add_response("use", "Use Anyway");
+                    prompt.set_default_response(Some("use"));
+                    // Cancel has the focus, and Enter does not cancel. The new
+                    // button can take the focus once it is on screen. It is
+                    // before or after Cancel, as the width allows.
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        prompt,
+                        move || {
+                            if !prompt.child_focus(gtk::DirectionType::TabForward) {
+                                prompt.child_focus(gtk::DirectionType::TabBackward);
+                            }
+                        }
+                    ));
+                }
+                asked.replace(Some(preferred.to_owned()));
+            } else {
+                save(preferred);
                 prompt.close();
             }
             glib::Propagation::Stop
