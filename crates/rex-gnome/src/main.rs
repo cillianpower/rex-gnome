@@ -15,6 +15,7 @@ mod keys;
 mod layout;
 mod links;
 mod menus;
+mod motion;
 mod notify;
 mod onboarding;
 mod own_hosts;

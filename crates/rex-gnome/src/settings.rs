@@ -145,6 +145,8 @@ pub struct Settings {
     pub active_border_opacity: f64,
     /// How the border goes to another pane: `fade`, `move`, or `off`.
     pub active_border_animation: String,
+    /// How panes move, open, and close: `snappy`, `natural`, or `off`.
+    pub animation_style: String,
     /// How opaque the content of a pane without the focus is.
     pub inactive_pane_opacity: f64,
     /// How strongly the surface of a pane without the focus is drawn.
@@ -288,6 +290,7 @@ impl Default for Settings {
             active_border_color: "accent".to_owned(),
             active_border_opacity: 1.0,
             active_border_animation: "fade".to_owned(),
+            animation_style: "snappy".to_owned(),
             inactive_pane_opacity: 0.7,
             inactive_surface_opacity: 1.0,
             autobalance: false,
@@ -788,6 +791,15 @@ pub static DEFS: &[SettingDef] = &[
         "active-border-animation",
         active_border_animation,
         &[("fade", "Fade"), ("move", "Move"), ("off", "Off")]
+    ),
+    choice!(
+        "interface.animation.style",
+        "Animation Style",
+        "How panes move, open, and close, and how the sidebar shows and hides. Off when the desktop has animations off.",
+        PANES,
+        "animation-style",
+        animation_style,
+        &[("snappy", "Snappy"), ("natural", "Natural"), ("off", "Off")]
     ),
     number!(
         "interface.inactive_panes.content_opacity",
@@ -1637,6 +1649,7 @@ mod tests {
             line_height: 1.35,
             pane_headers: "on_hover".to_owned(),
             inactive_pane_opacity: 0.5,
+            animation_style: "natural".to_owned(),
             copy_on_select: true,
             clipboard_write: false,
             remote_control: true,

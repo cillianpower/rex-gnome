@@ -132,6 +132,11 @@ const SECTIONS: &[Section] = &[
                 ],
             },
             Group {
+                title: "Animation",
+                description: "",
+                entries: &[Setting("interface.animation.style")],
+            },
+            Group {
                 title: "Active Pane",
                 description: "",
                 entries: &[
@@ -847,10 +852,16 @@ pub fn record_shortcut(app: &Rc<App>, parent: &gtk::Widget, action: &'static str
     }
 
     let weak = Rc::downgrade(app);
+    // In Settings, the row shows the new key. A toast would wait behind the
+    // dialog, one for each change.
+    let says_so = !parent.is::<adw::Dialog>();
     let save = Rc::new(move |spelling: &str| {
         crate::shortcuts::set(action, &Value::Null, spelling);
-        if let Some(app) = weak.upgrade() {
-            app.reload_keymaps();
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        app.reload_keymaps();
+        if says_so {
             app.toast(&if spelling.is_empty() {
                 "Removed the recorded shortcut".to_owned()
             } else {

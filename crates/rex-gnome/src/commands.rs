@@ -690,7 +690,7 @@ impl App {
         self.claim_visible_blocks(true);
         let panes: Vec<_> = self.panes.borrow().values().cloned().collect();
         for pane in panes {
-            if pane.root.parent().is_some() {
+            if self.is_on_screen(&pane) {
                 pane.start_stream(&host);
                 pane.terminal.request_size();
             }

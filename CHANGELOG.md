@@ -14,6 +14,7 @@
 
 ### Panes
 
+- Panes move when the layout changes. A new pane slides in from its edge, a closed pane slides out, and a zoomed pane grows over the others. The text in a pane stays still while the pane moves. The setting is in Settings > Interface > Animation. It is Snappy, Natural, or Off, as in Rex for Mac. Off also applies to the sidebar. The app does not animate when the desktop has animations off.
 - Drag a pane by its header onto another pane. In the middle of that pane, the two swap. Near an edge, the dragged pane goes to that side. A mark shows the new place. Escape cancels the drag.
 - The command palette has the style class `floating`, as floating panes do. A `gtk.css` can use it to style all that floats over the terminals.
 

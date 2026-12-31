@@ -311,7 +311,19 @@ class Harness:
         """Dismisses each notice, the one on screen and the ones that wait behind it."""
         self.until("the notices to go", lambda: not self.state()["toasts"] or self.do("client.notice.dismiss"))
 
-    def state(self):
+    def state(self, settled=True):
+        """What the app shows. It waits for panes that move to be in their
+        places, unless the caller wants to see them move."""
+        deadline = time.time() + 3
+        while True:
+            state = self.dump_state()
+            if not settled or not state["panes_moving"]:
+                return state
+            if time.time() > deadline:
+                raise Failure("the panes never stopped moving")
+            time.sleep(0.03)
+
+    def dump_state(self):
         path = os.path.join(self.dir, "state.json")
         if os.path.exists(path):
             os.remove(path)
@@ -917,8 +929,9 @@ def test_interface_settings(h):
         # Pane headers that show on hover lie over the terminal, so it keeps its size.
         first = h.pane(block_id)
         setting("interface.panes.headers", {"value": "hidden"})
-        hidden = h.until("the headers to hide", lambda: (p := h.pane(block_id)) and not p["header"] and p)
-        expect(hidden["bounds"][3] > first["bounds"][3], "the terminal did not take the header's room")
+        # The header hides at once, and the terminal grows in the next frame.
+        hidden = h.until("the headers to hide, and the terminal to take their room", lambda: (
+            (p := h.pane(block_id)) and not p["header"] and p["bounds"][3] > first["bounds"][3] and p))
         h.do("client.pane_header.reveal")
         shown = h.until("Reveal Pane Headers to show them", lambda: (p := h.pane(block_id)) and p["header"] and p)
         expect(shown["bounds"][3] == hidden["bounds"][3], "a revealed header changed the terminal's size")
@@ -1829,6 +1842,8 @@ def test_shortcuts_in_settings(h):
         h.key("Escape")
         h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
         h.until("the closed dialog's rows to go", lambda: not rows())
+        expect(not any("now runs" in toast or "Removed" in toast for toast in h.state()["toasts"]),
+               "toasts about the changes waited behind Settings")
     finally:
         if os.path.exists(path):
             os.remove(path)
@@ -3178,6 +3193,70 @@ def test_resize(h):
     h.until("the left terminal to grow with its pane", lambda: h.pane(block_id)["columns"] > columns + 10)
 
 
+def test_pane_motion(h):
+    """Panes slide when they open, close, and zoom, with their text laid out once. Off shows them at once."""
+    session_id, first = h.fresh_session("motion")
+    style = "client.setting.interface.animation.style"
+
+    def panes(state):
+        return {pane["block_id"]: pane for pane in state["panes"]}
+
+    def watch(action, done):
+        """Runs an action, and gives the states until the panes are where they go."""
+        states = []
+        h.do(action)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            states.append(h.state(settled=False))
+            if done(states[-1]) and not states[-1]["panes_moving"]:
+                return states
+        raise Failure(f"{action} did not end: {[(s['panes_moving'], len(s['panes'])) for s in states[-3:]]}")
+
+    def widths(states, block_id):
+        """How wide a pane showed, in the states where it moved."""
+        shown = [panes(state).get(block_id, {}).get("shown") for state in states if state["panes_moving"]]
+        return [rect[2] for rect in shown if rect]
+
+    def between(states, block_id):
+        return [width for width in widths(states, block_id) if 0.51 < width < 0.99]
+
+    try:
+        # Natural takes longer, so that there are some states to see.
+        h.do(style, {"value": "natural"})
+        full = h.pane(first)["columns"]
+        split = watch("pane.split.right", lambda state: len(state["panes"]) == 2)
+        expect(between(split, first), f"the first pane did not move: {widths(split, first)}")
+        moving = [panes(state)[first]["columns"] for state in split if state["panes_moving"] and first in panes(state)]
+        expect(set(moving) == {full}, f"the text of the first pane was laid out during the move: {moving}")
+        h.until("the first terminal to get narrower after it", lambda: h.pane(first)["columns"] < full * 0.6)
+        second = next(block for block in panes(split[-1]) if block != first)
+
+        zoom = watch("pane.zoom", lambda state: not panes(state)[first]["on_screen"])
+        expect(between(zoom, second), f"the zoomed pane did not grow: {widths(zoom, second)}")
+        expect(any(state["panes_leaving"] for state in zoom), "the pane behind the zoomed one went at once")
+        zoom = watch("pane.zoom", lambda state: panes(state)[first]["on_screen"])
+        expect(between(zoom, second), f"the zoomed pane did not shrink: {widths(zoom, second)}")
+
+        # Another tab, and the way back, show at once.
+        h.do("client.tab.new")
+        h.until("the new tab", lambda: h.tabs(session_id) == (2, 1))
+        for action, tab in (("client.tab.previous", 0), ("client.tab.next", 1), ("client.tab.previous", 0)):
+            states = watch(action, lambda state, tab=tab: panes(state).get(first, {}).get("on_screen", False) == (tab == 0))
+            expect(not any(state["panes_moving"] for state in states), "the panes moved when the tab changed")
+
+        close = watch("pane.close", lambda state: second not in panes(state))
+        expect(between(close, first), f"the pane that stays did not grow: {widths(close, first)}")
+        expect(any(state["panes_leaving"] for state in close), "the closed pane went at once")
+        expect(not close[-1]["panes_leaving"], "the closed pane is still in the layout")
+        h.until("the first terminal to have its width again", lambda: h.pane(first)["columns"] == full)
+
+        h.do(style, {"value": "off"})
+        split = watch("pane.split.down", lambda state: len([p for p in state["panes"] if p["on_screen"]]) == 2)
+        expect(not any(state["panes_moving"] for state in split), "the panes moved with the style off")
+    finally:
+        h.do(style, {"value": "snappy"})
+
+
 def test_themes_and_settings(h):
     """Changes the theme and the font, and opens Settings."""
     session_id, block_id = h.fresh_session("settings")
@@ -4183,6 +4262,7 @@ TESTS = [
     ("busy-rows", test_busy_rows),
     ("askpass", test_askpass),
     ("resize", test_resize),
+    ("pane-motion", test_pane_motion),
     ("themes-and-settings", test_themes_and_settings),
     ("system-colors", test_system_colors),
     ("floating-style", test_floating_style),

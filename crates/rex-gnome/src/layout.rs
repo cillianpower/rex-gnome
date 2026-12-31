@@ -6,10 +6,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::prelude::*;
+use adw::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, glib, graphene, gsk};
 use rex_protocol::types::Rect;
+
+use crate::motion::{self, Change, Placed, Track};
 
 /// How close to a border the pointer must be to drag it, in pixels on each
 /// side.
@@ -134,6 +136,43 @@ pub struct PaneDrag {
 /// The smallest a floating layer gets, in fractions of the layout's size.
 const MIN_FLOAT: f64 = 0.1;
 
+/// A pane to show, and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub widget: gtk::Widget,
+    pub rect: Rect,
+    pub floating: bool,
+}
+
+/// A pane that shows, and how it moves there.
+#[derive(Clone, Debug)]
+pub struct Child {
+    place: Place,
+    track: Option<Track>,
+}
+
+impl Child {
+    /// The part of the layout where the pane shows now.
+    fn rect_at(&self, progress: f64) -> Rect {
+        self.track
+            .as_ref()
+            .map_or(self.place.rect, |track| track.rect_at(progress))
+    }
+
+    /// The pane as the plan of a move knows it.
+    fn placed(&self, progress: f64) -> Placed<usize> {
+        Placed {
+            id: id_of(&self.place.widget),
+            rect: self.rect_at(progress),
+            floating: self.place.floating,
+        }
+    }
+}
+
+fn id_of(widget: &gtk::Widget) -> usize {
+    widget.as_ptr() as usize
+}
+
 /// A floating layer, which the pointer can move by its header and resize by
 /// its right and bottom edges.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,7 +250,14 @@ mod imp {
     #[derive(Default)]
     pub struct PaneLayout {
         /// The panes and where each sits, from back to front.
-        pub children: RefCell<Vec<(gtk::Widget, Rect)>>,
+        pub children: RefCell<Vec<Child>>,
+        /// Panes that are gone, and still move out.
+        pub leaving: RefCell<Vec<Child>>,
+        pub motion_style: Cell<motion::Style>,
+        /// The move in progress, and how far it is: 0 at the start, and 1 at
+        /// the end.
+        pub motion: RefCell<Option<adw::SpringAnimation>>,
+        pub progress: Cell<f64>,
         pub gap: Cell<f64>,
         pub handles: RefCell<Vec<SplitHandle>>,
         /// The border being dragged, and the ratio last asked for.
@@ -476,8 +522,8 @@ mod imp {
         }
 
         fn dispose(&self) {
-            for (child, _) in self.children.take() {
-                child.unparent();
+            for child in self.children.take().into_iter().chain(self.leaving.take()) {
+                child.place.widget.unparent();
             }
             self.drop_mark.unparent();
         }
@@ -618,7 +664,8 @@ mod imp {
                     frame.rect = to;
                 }
             }
-            for (_, rect) in self.children.borrow_mut().iter_mut() {
+            for child in self.children.borrow_mut().iter_mut() {
+                let rect = &mut child.place.rect;
                 let [x, y, w, h] = *rect;
                 // The layer's panes are those inside its old bounds.
                 if x >= from[0] - 1e-6
@@ -627,9 +674,254 @@ mod imp {
                     && y + h <= from[1] + from[3] + 1e-6
                 {
                     *rect = carry(*rect, from, to);
+                    child.track = None;
                 }
             }
             self.obj().queue_allocate();
+        }
+
+        /// Turns a rectangle in fractions of the layout into pixels: left,
+        /// top, right, and bottom.
+        fn edges(&self, [x, y, w, h]: Rect) -> [f64; 4] {
+            let widget = self.obj();
+            let (width, height, gap) = (f64::from(widget.width()), f64::from(widget.height()), self.gap.get());
+            // Panes share the gap: half on each side of a border between two
+            // panes, and half again from the layout's own margin.
+            [
+                (x * width + gap / 2.0).round(),
+                (y * height + gap / 2.0).round(),
+                ((x + w) * width - gap / 2.0).round(),
+                ((y + h) * height - gap / 2.0).round(),
+            ]
+        }
+
+        /// Gives a pane its size, and its place in this frame.
+        fn place(&self, child: &Child) {
+            let size = |rect: Rect| {
+                let [left, top, right, bottom] = self.edges(rect);
+                [right - left, bottom - top]
+            };
+            let [left, top, ..] = self.edges(child.rect_at(self.progress.get()));
+            let [mut width, mut height] = size(child.place.rect);
+            if let Some(track) = &child.track {
+                for rect in [track.from, track.to, [0.0, 0.0, track.hold[0], track.hold[1]]] {
+                    let [w, h] = size(rect);
+                    (width, height) = (width.max(w), height.max(h));
+                }
+            }
+            let transform = gsk::Transform::new().translate(&graphene::Point::new(left as f32, top as f32));
+            child
+                .place
+                .widget
+                .allocate(width.max(1.0) as i32, height.max(1.0) as i32, -1, Some(transform));
+        }
+
+        /// Draws a pane in the middle of a move: only what is in its place.
+        fn draw_moving(&self, snapshot: &gtk::Snapshot, child: &Child) {
+            let progress = self.progress.get();
+            let layout = self.obj();
+            let Some(track) = &child.track else {
+                layout.snapshot_child(&child.place.widget, snapshot);
+                return;
+            };
+            let [left, top, right, bottom] = self.edges(track.rect_at(progress)).map(|edge| edge as f32);
+            if right <= left || bottom <= top {
+                return;
+            }
+            let opacity = track.opacity_at(progress);
+            if opacity < 1.0 {
+                snapshot.push_opacity(opacity);
+            }
+            snapshot.push_clip(&graphene::Rect::new(left, top, right - left, bottom - top));
+            layout.snapshot_child(&child.place.widget, snapshot);
+            snapshot.pop();
+            if opacity < 1.0 {
+                snapshot.pop();
+            }
+        }
+
+        /// Whether a change of the layout can move the panes there.
+        fn can_move(&self) -> bool {
+            let widget = self.obj();
+            self.motion_style.get() != motion::Style::Off
+                && widget.is_mapped()
+                && widget.width() > 0
+                && widget.height() > 0
+                && widget.settings().is_gtk_enable_animations()
+                // The panes follow the pointer that drags them.
+                && self.dragging.borrow().is_none()
+                && self.float_drag.borrow().is_none()
+        }
+
+        /// Starts the move that the tracks of the panes describe.
+        fn start_motion(&self) {
+            self.stop_motion();
+            self.progress.set(0.0);
+            let target = adw::CallbackAnimationTarget::new(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |progress| {
+                    this.progress.set(progress);
+                    this.obj().queue_allocate();
+                    this.obj().queue_draw();
+                }
+            ));
+            let animation = adw::SpringAnimation::builder()
+                .widget(&*self.obj())
+                .value_from(0.0)
+                .value_to(1.0)
+                .spring_params(&self.motion_style.get().spring())
+                .epsilon(0.002)
+                .target(&target)
+                .build();
+            animation.connect_done(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| this.finish_motion()
+            ));
+            self.motion.replace(Some(animation.clone()));
+            animation.play();
+        }
+
+        fn stop_motion(&self) {
+            // The borrow must end first, because a paused animation can call
+            // back.
+            let animation = self.motion.take();
+            if let Some(animation) = animation {
+                animation.pause();
+            }
+        }
+
+        /// Puts the panes where they go, and lets go of the ones that left.
+        pub fn finish_motion(&self) {
+            self.stop_motion();
+            self.progress.set(1.0);
+            for child in self.leaving.take() {
+                self.release(&child.place.widget);
+            }
+            for child in self.children.borrow_mut().iter_mut() {
+                child.track = None;
+            }
+            self.obj().queue_allocate();
+            self.obj().queue_draw();
+        }
+
+        /// Takes a pane out of the layout.
+        fn release(&self, pane: &gtk::Widget) {
+            pane.set_can_target(true);
+            if pane.parent().as_ref() == Some(self.obj().upcast_ref()) {
+                pane.unparent();
+            }
+        }
+
+        /// Shows these panes in place of the ones before.
+        pub fn show(&self, places: Vec<Place>, change: Change) {
+            let current = self.children.borrow();
+            if current.len() == places.len() && current.iter().zip(&places).all(|(child, place)| child.place == *place)
+            {
+                // A move to there goes on.
+                return;
+            }
+            drop(current);
+
+            let progress = self.progress.get();
+            let previous = self.children.take();
+            let leaving = self.leaving.take();
+            let kept = |child: &Child| places.iter().any(|place| place.widget == child.place.widget);
+            // A pane that was on its way out can come back.
+            let before: Vec<Placed<usize>> = previous
+                .iter()
+                .chain(leaving.iter().filter(|child| kept(child)))
+                .map(|child| child.placed(progress))
+                .collect();
+            let after: Vec<Placed<usize>> = places
+                .iter()
+                .map(|place| Placed {
+                    id: id_of(&place.widget),
+                    rect: place.rect,
+                    floating: place.floating,
+                })
+                .collect();
+            let plan = if self.can_move() {
+                motion::plan(&before, &after, change)
+            } else {
+                None
+            };
+
+            // A pane that already moves keeps its size, so that its text is
+            // laid out once.
+            let hold = |id: usize| {
+                previous
+                    .iter()
+                    .chain(&leaving)
+                    .find(|child| id_of(&child.place.widget) == id)
+                    .and_then(|child| child.track)
+                    .map_or([0.0, 0.0], |track| track.hold)
+            };
+            let holding = |mut track: Track, id: usize| {
+                let before = hold(id);
+                track.hold = [track.hold[0].max(before[0]), track.hold[1].max(before[1])];
+                track
+            };
+            let moving = plan.is_some();
+            let (tracks, gone) = plan.unwrap_or_default();
+            let mut tracks = tracks.into_iter();
+            let children: Vec<Child> = places
+                .iter()
+                .map(|place| Child {
+                    place: place.clone(),
+                    track: tracks.next().map(|track| holding(track, id_of(&place.widget))),
+                })
+                .collect();
+            let mut still_leaving = Vec::new();
+            for mut child in leaving.iter().cloned() {
+                if kept(&child) {
+                    child.place.widget.set_can_target(true);
+                } else if let Some(track) = child.track.as_mut().filter(|_| moving) {
+                    track.fade.0 = track.opacity_at(progress);
+                    track.from = track.rect_at(progress);
+                    still_leaving.push(child);
+                } else {
+                    self.release(&child.place.widget);
+                }
+            }
+            for child in previous.iter().filter(|child| !kept(child)) {
+                let id = id_of(&child.place.widget);
+                match gone.iter().find(|(gone, _)| *gone == id) {
+                    Some((_, track)) => {
+                        child.place.widget.set_can_target(false);
+                        still_leaving.push(Child {
+                            place: child.place.clone(),
+                            track: Some(holding(*track, id)),
+                        });
+                    }
+                    None => self.release(&child.place.widget),
+                }
+            }
+
+            // Insert in order, so that later panes draw over earlier ones.
+            let layout = self.obj();
+            let mut after: Option<gtk::Widget> = None;
+            for pane in children.iter().map(|child| &child.place.widget) {
+                if pane.parent().as_ref() != Some(layout.upcast_ref()) {
+                    if pane.parent().is_some() {
+                        pane.unparent();
+                    }
+                    pane.set_parent(&*layout);
+                }
+                pane.insert_after(&*layout, after.as_ref());
+                after = Some(pane.clone());
+            }
+            self.drop_mark.insert_after(&*layout, after.as_ref());
+            self.children.replace(children);
+            self.leaving.replace(still_leaving);
+            if moving {
+                self.start_motion();
+            } else {
+                self.stop_motion();
+                self.progress.set(1.0);
+            }
+            layout.queue_allocate();
         }
 
         fn handle_at(&self, x: f64, y: f64) -> Option<SplitHandle> {
@@ -647,37 +939,56 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             // The layout takes whatever space the window gives it. Children
             // are still measured, because GTK requires it before allocating.
-            for (child, _) in self.children.borrow().iter() {
-                let _ = child.measure(orientation, -1);
+            for child in self.children.borrow().iter().chain(self.leaving.borrow().iter()) {
+                let _ = child.place.widget.measure(orientation, -1);
             }
             let _ = self.drop_mark.measure(orientation, -1);
             (0, 0, -1, -1)
         }
 
-        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            let gap = self.gap.get();
-            let (width, height) = (f64::from(width), f64::from(height));
-            let place = |child: &gtk::Widget, [x, y, w, h]: Rect| {
-                // Panes share the gap: half on each side of a border between
-                // two panes, and half again from the layout's own margin.
-                let left = (x * width + gap / 2.0).round();
-                let top = (y * height + gap / 2.0).round();
-                let right = ((x + w) * width - gap / 2.0).round();
-                let bottom = ((y + h) * height - gap / 2.0).round();
-                let allocation = gtk::Allocation::new(
-                    left as i32,
-                    top as i32,
-                    (right - left).max(1.0) as i32,
-                    (bottom - top).max(1.0) as i32,
-                );
-                child.size_allocate(&allocation, -1);
-            };
-            for (child, rect) in self.children.borrow().iter() {
-                place(child, *rect);
+        fn size_allocate(&self, _width: i32, _height: i32, _baseline: i32) {
+            for child in self.children.borrow().iter().chain(self.leaving.borrow().iter()) {
+                self.place(child);
             }
             if let Some(rect) = self.drop_rect() {
-                place(self.drop_mark.upcast_ref(), rect);
+                self.place(&Child {
+                    place: Place {
+                        widget: self.drop_mark.clone().upcast(),
+                        rect,
+                        floating: false,
+                    },
+                    track: None,
+                });
             }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if self.motion.borrow().is_none() {
+                self.parent_snapshot(snapshot);
+                return;
+            }
+            let (children, leaving) = (self.children.borrow(), self.leaving.borrow());
+            let behind = |child: &&Child| child.track.is_some_and(|track| track.behind);
+            // The panes that a zoomed one covers, then those that go, then
+            // the others.
+            for child in leaving.iter().chain(children.iter()).filter(behind) {
+                self.draw_moving(snapshot, child);
+            }
+            for child in leaving
+                .iter()
+                .chain(children.iter())
+                .filter(|child| !behind(child) && !child.place.floating)
+            {
+                self.draw_moving(snapshot, child);
+            }
+            for child in leaving
+                .iter()
+                .chain(children.iter())
+                .filter(|child| !behind(child) && child.place.floating)
+            {
+                self.draw_moving(snapshot, child);
+            }
+            self.obj().snapshot_child(&self.drop_mark, snapshot);
         }
     }
 }
@@ -780,30 +1091,37 @@ impl PaneLayout {
     }
 
     /// Shows these panes, from back to front, each in its rectangle. Panes
-    /// that were shown before and are not in the list are removed.
-    pub fn set_panes(&self, panes: Vec<(gtk::Widget, Rect)>) {
+    /// that were shown before and are not in the list are removed. The change
+    /// says how they go from one to the other.
+    pub fn set_panes(&self, panes: Vec<Place>, change: Change) {
+        self.imp().show(panes, change);
+    }
+
+    pub fn set_motion_style(&self, style: motion::Style) {
+        self.imp().motion_style.set(style);
+        if style == motion::Style::Off && self.is_moving() {
+            self.imp().finish_motion();
+        }
+    }
+
+    /// Whether panes are on their way to another place.
+    pub fn is_moving(&self) -> bool {
+        self.imp().motion.borrow().is_some()
+    }
+
+    /// The part of the layout where a pane shows now, in fractions of its
+    /// size. `None` for a pane that is not one of the tab's, though it can
+    /// still be on its way out.
+    pub fn shown_rect(&self, pane: &gtk::Widget) -> Option<Rect> {
         let imp = self.imp();
-        let previous = imp.children.take();
-        for (child, _) in &previous {
-            if !panes.iter().any(|(pane, _)| pane == child) {
-                child.unparent();
-            }
-        }
-        // Insert in order, so that later panes draw over earlier ones.
-        let mut after: Option<gtk::Widget> = None;
-        for (pane, _) in &panes {
-            if pane.parent().as_ref() != Some(self.upcast_ref()) {
-                if pane.parent().is_some() {
-                    pane.unparent();
-                }
-                pane.set_parent(self);
-            }
-            pane.insert_after(self, after.as_ref());
-            after = Some(pane.clone());
-        }
-        imp.drop_mark.insert_after(self, after.as_ref());
-        imp.children.replace(panes);
-        self.queue_allocate();
+        let children = imp.children.borrow();
+        let child = children.iter().find(|child| child.place.widget == *pane)?;
+        Some(child.rect_at(imp.progress.get()))
+    }
+
+    /// How many panes are on their way out.
+    pub fn leaving(&self) -> usize {
+        self.imp().leaving.borrow().len()
     }
 }
 

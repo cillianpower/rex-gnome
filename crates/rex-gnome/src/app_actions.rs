@@ -118,7 +118,7 @@ impl App {
                 done
             }
             "client.sidebar.filter.focus" => {
-                self.split.set_show_sidebar(true);
+                self.show_sidebar(true);
                 self.sidebar_filter.grab_focus();
                 done
             }

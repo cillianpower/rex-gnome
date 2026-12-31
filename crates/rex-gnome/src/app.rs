@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use crate::host::{Address, Change, ConnectionState, Host, Session, display_path};
 use crate::keymap::{Keymap, Lookup};
 use crate::keys::{self, Spelling};
-use crate::layout::{FloatFrame, PaneLayout, SplitHandle, Tile};
+use crate::layout::{FloatFrame, PaneLayout, Place, SplitHandle, Tile};
+use crate::motion;
 use crate::palette::Palette;
 use crate::pane::{Pane, PaneAction};
 use crate::rows::{self, SidebarItem, SidebarLook, SidebarRow, TabButton, TabInfo, TabKey};
@@ -206,6 +207,9 @@ pub struct App {
     /// The toasts that are not gone yet, oldest first. The overlay shows
     /// one at a time, so the first is the one on screen.
     pub(crate) live_toasts: Rc<RefCell<Vec<adw::Toast>>>,
+    /// The window ID of the tab whose panes show, and whether one of them is
+    /// zoomed.
+    shown_tab: RefCell<Option<(String, bool)>>,
     /// The rows of the Shortcuts section, while Settings shows it.
     pub(crate) shortcut_rows: RefCell<Vec<crate::preferences::ShortcutRow>>,
 }
@@ -454,6 +458,7 @@ impl App {
             pane_counts: RefCell::default(),
             applied_label: RefCell::new(applied_label),
             live_toasts: Rc::default(),
+            shown_tab: RefCell::default(),
             shortcut_rows: RefCell::default(),
         });
 
@@ -956,7 +961,7 @@ impl App {
                 gtk::PackType::Start
             });
             if !self.quick_terminal.get() && !first {
-                self.split.set_show_sidebar(layout == "left" || layout == "right");
+                self.show_sidebar(layout == "left" || layout == "right");
             }
         }
         self.split.set_max_sidebar_width(settings.sidebar_width);
@@ -968,6 +973,8 @@ impl App {
         let compact = settings.pane_density == "compact";
         let gap = if compact { 1.0 } else { PANE_GAP };
         let margin = if compact { 0 } else { (PANE_GAP / 2.0) as i32 };
+        self.layout
+            .set_motion_style(motion::Style::from_name(&settings.animation_style));
         self.layout.set_gap(gap);
         self.layout.set_margin_start(margin);
         self.layout.set_margin_end(margin);
@@ -988,6 +995,27 @@ impl App {
         };
         self.chips.set_halign(horizontal);
         self.chips.set_valign(vertical);
+    }
+
+    /// Shows or hides the sidebar, which slides if the settings want motion.
+    pub(crate) fn show_sidebar(&self, show: bool) {
+        // The split view has no switch for its motion. It asks GTK's setting
+        // when the motion starts.
+        let gtk_settings = self.window.settings();
+        let animations = gtk_settings.is_gtk_enable_animations();
+        let still = self.settings.borrow().animation_style == "off";
+        if still {
+            gtk_settings.set_gtk_enable_animations(false);
+        }
+        self.split.set_show_sidebar(show);
+        if still {
+            gtk_settings.set_gtk_enable_animations(animations);
+        }
+    }
+
+    /// Whether a pane is one that the tab on screen shows.
+    pub(crate) fn is_on_screen(&self, pane: &Pane) -> bool {
+        self.layout.shown_rect(pane.root.upcast_ref()).is_some()
     }
 
     /// Lets the pointer drag the edge between the sidebar and the panes.
@@ -1442,7 +1470,8 @@ impl App {
     /// Forgets the panes, which belong to one session. Dropping them closes
     /// their streams.
     fn drop_panes(&self) {
-        self.layout.set_panes(Vec::new());
+        self.layout.set_panes(Vec::new(), motion::Change::Cut);
+        self.shown_tab.replace(None);
         self.panes.borrow_mut().clear();
         self.focused_block.replace(None);
         self.selected_had_tabs.set(false);
@@ -2524,9 +2553,24 @@ impl App {
             }
             pane.set_focused(focused.as_deref() == Some(block_id.as_str()));
             pane.set_floating(floating.contains(block_id));
-            widgets.push((pane.root.clone().upcast::<gtk::Widget>(), *rect));
+            widgets.push(Place {
+                widget: pane.root.clone().upcast(),
+                rect: *rect,
+                floating: floating.contains(block_id),
+            });
         }
-        self.layout.set_panes(widgets);
+        let shown = (window.window_id.clone(), zoomed.is_some());
+        let change = match self.shown_tab.replace(Some(shown.clone())) {
+            Some((tab, was_zoomed)) if tab == shown.0 => {
+                if was_zoomed == shown.1 {
+                    motion::Change::Panes
+                } else {
+                    motion::Change::Zoom
+                }
+            }
+            _ => motion::Change::Cut,
+        };
+        self.layout.set_panes(widgets, change);
         self.stack.set_visible_child_name("panes");
         drop(session);
         if rebalance {
@@ -2717,11 +2761,7 @@ impl App {
             .as_ref()
             .and_then(|block_id| panes.get(block_id))
             // Panes of other tabs are kept, so look only at those on screen.
-            .or_else(|| {
-                panes
-                    .values()
-                    .find(|pane| pane.is_focused() && pane.root.parent().is_some())
-            })
+            .or_else(|| panes.values().find(|pane| pane.is_focused() && self.is_on_screen(pane)))
             .cloned()
     }
 
@@ -2732,7 +2772,7 @@ impl App {
             .panes
             .borrow()
             .values()
-            .find(|pane| pane.terminal.has_focus() && pane.root.parent().is_some())
+            .find(|pane| pane.terminal.has_focus() && self.is_on_screen(pane))
             .cloned();
         typing.or_else(|| self.focused_pane())
     }
@@ -3251,7 +3291,8 @@ impl App {
                     "block_id": pane.block_id,
                     "focused": pane.is_focused(),
                     "has_keyboard_focus": pane.terminal.has_focus(),
-                    "on_screen": pane.root.parent().is_some(),
+                    "on_screen": self.is_on_screen(pane),
+                    "shown": self.layout.shown_rect(pane.root.upcast_ref()),
                     "columns": grid.map(|(columns, _)| columns),
                     "rows": grid.map(|(_, rows)| rows),
                     "finding": pane.is_finding(),
@@ -3340,6 +3381,8 @@ impl App {
             .map(|toast| toast.title().map(String::from).unwrap_or_default())
             .collect();
         state["tab_close_gaps"] = json!(self.tab_close_gaps());
+        state["panes_moving"] = json!(self.layout.is_moving());
+        state["panes_leaving"] = json!(self.layout.leaving());
         state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));
         state["dialog_text"] = json!(
             self.window
