@@ -672,6 +672,8 @@ def test_super_shortcuts(h):
         h.do(setting, {"value": True})
         h.until("the rows to show the keys on Super", lambda: rows()["session.switch"]["keys"] == "Super+K")
         expect(not rows()["session.switch"]["taken"], "Super+K has the mark of the key before it")
+        # The switch in the open dialog follows a change from elsewhere.
+        expect(h.state()["switches"]["interface.keyboard_trackpad.super_shortcuts"], "the switch still shows off")
         # niri takes Super+D, so the action shows the other key of the Mac.
         expect(rows()["pane.split.right"]["keys"] == "Shift+Super+→", f"Split Pane Right has {rows()['pane.split.right']}")
         time.sleep(0.3)

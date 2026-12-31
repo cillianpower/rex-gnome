@@ -221,6 +221,8 @@ pub struct App {
     shown_tab: RefCell<Option<(String, bool)>>,
     /// The rows of the Shortcuts section, while Settings shows it.
     pub(crate) shortcut_rows: RefCell<Vec<crate::preferences::ShortcutRow>>,
+    /// The rows of settings, while Settings shows them.
+    pub(crate) setting_rows: RefCell<Vec<crate::preferences::SettingRow>>,
 }
 
 /// Whether the desktop puts buttons in title bars. Tiling desktops often
@@ -484,6 +486,7 @@ impl App {
             live_toasts: Rc::default(),
             shown_tab: RefCell::default(),
             shortcut_rows: RefCell::default(),
+            setting_rows: RefCell::default(),
         });
 
         // The list of hosts to show is made each time the button opens it.
@@ -928,6 +931,7 @@ impl App {
         let theme_changed = **self.theme.borrow() != theme;
         self.theme.replace(Rc::new(theme));
         self.apply_layout(&settings);
+        crate::preferences::refresh_settings(self);
 
         let mut font = settings.font_description();
         // Pango takes the fonts to fall back on as more families.
@@ -3482,6 +3486,7 @@ impl App {
                     dialog.body().to_string()
                 ])
         );
+        state["switches"] = crate::preferences::switches_state(self);
         state["shortcut_rows"] = crate::preferences::shortcut_rows_state(self);
         let place = |widget: &gtk::Widget| {
             let bounds = widget.compute_bounds(&self.window)?;

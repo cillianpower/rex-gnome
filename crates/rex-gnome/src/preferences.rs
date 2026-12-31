@@ -391,6 +391,63 @@ type SetPart = fn(&mut StatusActivity, bool);
 
 /// The row for a setting, made for its kind.
 fn setting_row(app: &Rc<App>, def: &'static settings::SettingDef) -> gtk::Widget {
+    let row = make_setting_row(app, def);
+    app.setting_rows.borrow_mut().push((def, row.downgrade()));
+    row
+}
+
+/// A row for a setting, for as long as the Settings dialog shows it.
+pub(crate) type SettingRow = (&'static settings::SettingDef, glib::WeakRef<gtk::Widget>);
+
+/// Shows the settings that apply now in the rows that are open. A shortcut or
+/// another window can change a setting too.
+pub(crate) fn refresh_settings(app: &App) {
+    app.setting_rows.borrow_mut().retain(|(_, row)| row.upgrade().is_some());
+    // A row that changes puts its setting into effect, which comes back here.
+    let rows: Vec<_> = app.setting_rows.borrow().iter().cloned().collect();
+    for (def, row) in rows {
+        let Some(row) = row.upgrade() else {
+            continue;
+        };
+        let current = app.settings.borrow().clone();
+        match &def.kind {
+            Kind::Bool { get, .. } => {
+                if let Some(row) = row.downcast_ref::<adw::SwitchRow>() {
+                    row.set_active(get(&current));
+                }
+            }
+            Kind::Choice { choices, get, .. } => {
+                let value = get(&current);
+                let position = choices.iter().position(|(choice, _)| *choice == value);
+                if let (Some(row), Some(position)) = (row.downcast_ref::<adw::ComboRow>(), position) {
+                    row.set_selected(position as u32);
+                }
+            }
+            Kind::Number { get, .. } => {
+                if let Some(row) = row.downcast_ref::<adw::SpinRow>() {
+                    row.set_value(get(&current));
+                }
+            }
+            // Text that a person writes must not change under them.
+            Kind::Text { .. } | Kind::Status(_) => {}
+        }
+    }
+}
+
+/// The switches that Settings shows, for the state dump.
+pub(crate) fn switches_state(app: &App) -> Value {
+    app.setting_rows
+        .borrow()
+        .iter()
+        .filter_map(|(def, row)| {
+            let row = row.upgrade()?.downcast::<adw::SwitchRow>().ok()?;
+            Some((def.name.to_owned(), Value::Bool(row.is_active())))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn make_setting_row(app: &Rc<App>, def: &'static settings::SettingDef) -> gtk::Widget {
     let current = app.settings.borrow().clone();
     let weak = Rc::downgrade(app);
     let title = glib_escape(def.title);

@@ -38,6 +38,7 @@
 - On niri, recording a shortcut also asks when niri takes the key, and says what niri does with it. niri leaves its keys alone while the app records.
 - An action no longer shows a key that another action took. Before, both actions showed it.
 - On niri, Settings > Shortcuts marks a key that niri takes.
+- Settings that are open follow a change from a shortcut, from `rex do`, or from another window. Before, a switch could show the wrong state, and the first click on it did nothing.
 - More actions have a default key, for each action that has one in Rex for Mac: split left and up, split where it fits best, next and previous pane, back and forward, next and previous match, and others. The README has the list.
 - Mac Shortcuts on Super, in Settings > Shortcuts. It adds the keys of Rex for Mac, with Super in place of Command. It is off by default. On niri, the keys that niri takes are left out.
 
