@@ -36,6 +36,7 @@
 
 - Drag the edge of the sidebar to make it wider or narrower, on the left or on the right. The app keeps the width when the sidebar hides and when the app starts again.
 - The filter is in the top bar of the sidebar. Before, the bar was empty and the filter was in a row below it.
+- One plus button beside the filter opens a menu with New Session and Add Remote Host…. Before, two buttons below the list each had a plus, and looked alike.
 
 ### Settings
 

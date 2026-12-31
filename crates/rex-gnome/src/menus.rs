@@ -282,19 +282,35 @@ impl PanePlace {
 impl App {
     /// Opens a menu at a point of a widget.
     pub(crate) fn show_menu(self: &Rc<Self>, parent: &impl IsA<gtk::Widget>, x: f64, y: f64, menu: Menu) {
-        let rows = menu.rows();
-        if rows.is_empty() {
+        if menu.rows().is_empty() {
             return;
         }
+        let popover = self.menu_popover(menu);
+        popover.set_parent(parent);
+        popover.set_halign(gtk::Align::Start);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.connect_closed(|popover| {
+            // The row's action runs after the menu closes, so let go of
+            // the menu a moment later.
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
+        popover.popup();
+    }
+
+    /// Makes the popover of a menu that is about to open.
+    pub(crate) fn menu_popover(self: &Rc<Self>, menu: Menu) -> gtk::PopoverMenu {
+        let rows = menu.rows();
         let actions = gio::SimpleActionGroup::new();
         let model = menu.model(self, &actions);
 
         let popover = gtk::PopoverMenu::from_model(Some(&model));
         popover.insert_action_group("menu", Some(&actions));
-        popover.set_parent(parent);
         popover.set_has_arrow(false);
-        popover.set_halign(gtk::Align::Start);
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         self.open_menu.replace(Some(OpenMenu {
             rows,
             popover: popover.clone(),
@@ -305,20 +321,12 @@ impl App {
                 // Another menu can be open by now.
                 let is_this = |menu: &mut OpenMenu| menu.popover == *popover;
                 app.open_menu.borrow_mut().take_if(is_this);
-                // The row's action runs after the menu closes, so let go of
-                // the menu a moment later.
-                let popover = popover.clone();
-                glib::idle_add_local_once(move || {
-                    if popover.parent().is_some() {
-                        popover.unparent();
-                    }
-                });
                 if !app.palette.is_open() && app.window.visible_dialog().is_none() {
                     app.focus_terminal();
                 }
             }
         });
-        popover.popup();
+        popover
     }
 
     /// Closes the menu that is open on a widget, before the widget goes away.
@@ -608,6 +616,14 @@ impl App {
         };
         menu.row("Edit Host…", on_host(crate::edit_host::show))
             .row("Remove Host…", on_host(|app, host| app.confirm_remove_host(host)))
+    }
+
+    /// The menu of the sidebar's plus button.
+    pub(crate) fn add_menu(self: &Rc<Self>) -> Menu {
+        let run = |action: &'static str| move |app: &Rc<App>| app.run(action, &Value::Null);
+        Menu::new()
+            .row("New Session", run("session.new"))
+            .row("Add Remote Host…", run("client.host.add"))
     }
 
     /// The menu of the empty part of the toolbar and of the sidebar.

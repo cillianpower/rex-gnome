@@ -3892,6 +3892,47 @@ def test_sidebar_top(h):
         h.do("client.sidebar.toggle")
 
 
+def test_sidebar_add(h):
+    """The plus button beside the sidebar's filter opens a menu that adds a session or a host."""
+    h.fresh_session("sidebar-add")
+    if not h.state()["sidebar"]:
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar", lambda: h.state()["sidebar"])
+
+    def sessions():
+        return sum(len(host["sessions"]) for host in h.state()["hosts"])
+
+    def open_menu():
+        x, y, width, height = h.state()["sidebar_add_bounds"]
+        left, top = h.state()["surface_offset"]
+        h.click(left + x + width / 2, top + y + height / 2)
+        h.until("the menu of the plus button", lambda: h.state()["menu"])
+
+    try:
+        h.until("the sidebar to open all the way", lambda: h.state()["sidebar_filter_bounds"][0] >= 0)
+        x, y, width, height = h.state()["sidebar_filter_bounds"]
+        add = h.state()["sidebar_add_bounds"]
+        expect(add[0] >= x + width and y <= add[1] + add[3] / 2 <= y + height, f"the button is not beside the filter: {add}")
+        open_menu()
+        labels = h.state()["menu"]
+        expect(labels == ["New Session", "Add Remote Host…"], f"the menu is not as expected: {labels}")
+        h.key("Escape")
+        h.until("Escape to close the menu", lambda: not h.state()["menu"])
+
+        # The same button makes its menu again.
+        before = sessions()
+        open_menu()
+        h.action("menu-activate", "New Session")
+        h.until("the menu to add a session", lambda: sessions() == before + 1)
+        open_menu()
+        h.action("menu-activate", "Add Remote Host…")
+        h.until("the question for the host", lambda: h.state()["palette_open"])
+        h.key("Escape")
+        h.until("Escape to close the question", lambda: not h.state()["palette_open"])
+    finally:
+        h.do("client.sidebar.toggle")
+
+
 def test_sidebar_resize(h):
     """Dragging the sidebar's edge sets its width, on either side of the window, and the app keeps it."""
     path = os.path.join(h.dir, "config", "rex-gnome", "settings.ini")
@@ -4885,6 +4926,7 @@ TESTS = [
     ("system-colors", test_system_colors),
     ("floating-style", test_floating_style),
     ("sidebar-top", test_sidebar_top),
+    ("sidebar-add", test_sidebar_add),
     ("sidebar-resize", test_sidebar_resize),
     ("toolbar-height", test_toolbar_height),
     ("session-button", test_session_button),

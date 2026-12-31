@@ -94,6 +94,8 @@ pub struct App {
     pub(crate) sidebar: gtk::ListBox,
     /// Narrows the sidebar to the sessions and tabs whose names match.
     pub(crate) sidebar_filter: gtk::SearchEntry,
+    /// The button whose menu adds a session or a host.
+    sidebar_add: gtk::MenuButton,
     /// A hidden widget whose text color is the background of a pane.
     pane_color: gtk::Box,
     session_label: gtk::Label,
@@ -254,29 +256,22 @@ impl App {
         // It shares the row with the window's buttons, which many desktops
         // don't have on this side, or not at all.
         sidebar_header.set_title_widget(Some(&sidebar_filter));
+        let sidebar_add = gtk::MenuButton::new();
+        sidebar_add.set_icon_name("list-add-symbolic");
+        sidebar_add.set_tooltip_text(Some("Add Session or Host"));
+        sidebar_header.pack_end(&sidebar_add);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_css_class("sidebar-pane");
         sidebar_view.add_top_bar(&sidebar_header);
         sidebar_view.set_content(Some(&sidebar_scroller));
-        // Under the list: which hosts it shows, and buttons that add to it.
+        // Under the list: which hosts it shows.
         let host_filter_button = gtk::MenuButton::new();
         host_filter_button.set_icon_name("view-list-symbolic");
         host_filter_button.set_tooltip_text(Some("Filter Hosts"));
         host_filter_button.add_css_class("flat");
-        let new_session_button = gtk::Button::from_icon_name("tab-new-symbolic");
-        new_session_button.set_tooltip_text(Some("New Session"));
-        new_session_button.add_css_class("flat");
-        let add_host_button = gtk::Button::from_icon_name("list-add-symbolic");
-        add_host_button.set_tooltip_text(Some("Add Remote Host…"));
-        add_host_button.add_css_class("flat");
-        let sidebar_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let sidebar_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         sidebar_bar.add_css_class("sidebar-bar");
-        let sidebar_bar_space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        sidebar_bar_space.set_hexpand(true);
         sidebar_bar.append(&host_filter_button);
-        sidebar_bar.append(&sidebar_bar_space);
-        sidebar_bar.append(&new_session_button);
-        sidebar_bar.append(&add_host_button);
         sidebar_view.add_bottom_bar(&sidebar_bar);
 
         // The toolbar: the session switcher, then the session's tabs.
@@ -429,6 +424,7 @@ impl App {
             split,
             sidebar,
             sidebar_filter,
+            sidebar_add,
             pane_color,
             session_label,
             host_label,
@@ -511,9 +507,15 @@ impl App {
                 }
             }
         });
+        app.sidebar_add.set_create_popup_func({
+            let weak = Rc::downgrade(&app);
+            move |button| {
+                if let Some(app) = weak.upgrade() {
+                    button.set_popover(Some(&app.menu_popover(app.add_menu())));
+                }
+            }
+        });
         for (button, action) in [
-            (&new_session_button, "session.new"),
-            (&add_host_button, "client.host.add"),
             (&sidebar_button, "client.sidebar.toggle"),
             (&new_tab_button, "client.tab.new"),
         ] {
@@ -3540,6 +3542,7 @@ impl App {
         }));
         state["pane_drop"] = json!(self.layout.drop_rect());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
+        state["sidebar_add_bounds"] = json!(place(self.sidebar_add.upcast_ref()));
         state["palette_bounds"] = json!(place(self.palette.card()));
         // The buttons that the palette hangs from.
         let buttons = [&self.palette.button, &self.session_button, &self.activity_button];
