@@ -272,15 +272,17 @@ class Harness:
 
     def start_app(self, connected=True, **extra):
         self.spawn("app", [APP], env=self.app_env(**extra))
-        self.until("the app's window", lambda: self.xdo("search", "--onlyvisible", "--name", "Rex", check=False))
+        self.until("the app's window", lambda: self.xdo("search", "--onlyvisible", "--name", "Rex$", check=False))
         self.focus_window()
         if connected:
             self.until("the app to connect", lambda: self.state()["hosts"][0]["state"] == "connected")
 
     def focus_window(self):
         """Gives the main window the keyboard. The display has no window
-        manager to do it when another window goes away."""
-        windows = self.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split()
+        manager to do it when another window goes away. Its title ends in Rex.
+        The picture of a dragged pane is a window too, named after the
+        program."""
+        windows = self.xdo("search", "--onlyvisible", "--name", "Rex$", check=False).split()
         for window in windows:
             if "Quick Terminal" not in self.xdo("getwindowname", window, check=False):
                 self.xdo("windowfocus", window, check=False)
@@ -1715,10 +1717,14 @@ def test_drag_panes(h):
     # The middle of the other pane swaps the two.
     drag(first, second, 0.5, 0.5, drop=False)
     h.until("a mark over the whole of the other pane", lambda: h.state()["pane_drop"] == [0.5, 0, 0.5, 1])
+    h.until("a picture of the pane under the pointer", lambda: h.state()["pane_preview"])
+    small, (_, _, width, height) = h.state()["pane_preview"], place(first)
+    expect(max(small) == 280 and (small[0] > small[1]) == (width > height), f"the picture has a wrong size: {small}")
     h.shot("drag-pane-swap")
     h.xdo("mouseup", "1")
     h.until("the panes to swap", lambda: place(first)[0] > place(second)[0] + 100)
     expect(h.state()["pane_drop"] is None, "the mark stayed after the drop")
+    expect(h.state()["pane_preview"] is None, "the picture stayed after the drop")
 
     # Near the bottom, it goes below the other pane.
     drag(first, second, 0.5, 0.95, drop=False)
@@ -1737,7 +1743,7 @@ def test_drag_panes(h):
     drag(first, second, 0.5, 0.5, drop=False)
     h.until("the mark", lambda: h.state()["pane_drop"])
     h.xdo("key", "Escape")
-    h.until("Escape to end the drag", lambda: h.state()["pane_drop"] is None)
+    h.until("Escape to end the drag", lambda: h.state()["pane_drop"] is None and h.state()["pane_preview"] is None)
     h.xdo("mouseup", "1")
     drag(first, first, 0.5, 0.5)
     time.sleep(0.5)
@@ -2178,11 +2184,11 @@ def test_pickers(h):
 def test_windows_and_dialogs(h):
     """More windows, the quick terminal, and the app's dialogs."""
     session_id, block_id = h.fresh_session("windows")
-    before = set(h.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split())
+    before = set(h.xdo("search", "--onlyvisible", "--name", "Rex$", check=False).split())
     h.do("client.window.new")
     h.until("a second window", lambda: h.state()["windows"] == 2)
     new = h.until("the new window to show",
-                  lambda: set(h.xdo("search", "--onlyvisible", "--name", "Rex", check=False).split()) - before)
+                  lambda: set(h.xdo("search", "--onlyvisible", "--name", "Rex$", check=False).split()) - before)
     # A window manager would give the new window the keyboard.
     h.xdo("windowfocus", next(iter(new)))
     h.until("the new window to be in use", lambda: h.state()["selection"] is None or True)
@@ -2895,7 +2901,7 @@ def test_many_tabs(h):
         start, room = state["toolbar"]["tabs"]
         return x >= start - 1 and x + width <= start + room + 1
 
-    window = h.xdo("search", "--onlyvisible", "--name", "Rex").split()[0]
+    window = h.xdo("search", "--onlyvisible", "--name", "Rex$").split()[0]
     size = h.xdo("getwindowgeometry", "--shell", window)
     size = dict(line.split("=") for line in size.splitlines())
     try:

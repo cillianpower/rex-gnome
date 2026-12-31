@@ -222,6 +222,16 @@ rex-pane-layout.compact .pane:not(.floating) {
   opacity: 0.6;
 }
 
+/* The picture of a dragged pane, under the pointer. Solid behind the text,
+   because a theme's own color can let other text through. */
+
+.pane-preview {
+  border-radius: 10px;
+  background-color: rgb(from @canvas@ r g b / 1);
+  box-shadow: 0 0 0 1px @pane_border_focused@, 0 8px 24px rgba(0, 0, 0, 0.35);
+  opacity: 0.85;
+}
+
 /* Where a dragged pane goes on the tabs: into one, or between two. */
 
 .tab-item.drop-into > button.tab,
@@ -247,6 +257,13 @@ rex-pane-layout.compact .pane:not(.floating) {
 
 .sidebar-list row.drop-after {
   box-shadow: 0 2px 0 0 @accent@;
+}
+
+/* A mark shows where the pane goes, so the whole of what takes it has none. */
+
+rex-pane-layout:drop(active),
+scrolledwindow.takes-panes:drop(active) {
+  box-shadow: none;
 }
 
 /* Where a dragged pane goes when it is dropped. */

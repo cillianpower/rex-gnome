@@ -65,18 +65,39 @@ type ResizeHandler = Rc<dyn Fn(&SplitHandle, f64)>;
 type BoundsHandler = Rc<dyn Fn(&str, Rect)>;
 type PressHandler = Rc<dyn Fn(&str)>;
 type DropHandler = Rc<dyn Fn(&str, &str, Placement)>;
-type OutsideHandler = Rc<dyn Fn(&str, Outside)>;
 
-/// What a dragged pane does outside the layout, where tabs can take it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Outside {
-    /// It is over this point, in the layout's pixels.
-    At(f64, f64),
-    /// It came back, or the drag was canceled.
-    Back,
-    /// It was dropped where it was last.
-    Drop,
+/// A dragged pane, as GTK hands it to what is under the pointer. Only this app
+/// has the type, so nothing else takes a pane. The layout knows which it is.
+#[derive(Clone, Debug, glib::Boxed)]
+#[boxed_type(name = "RexDraggedPane")]
+struct DraggedPane;
+
+/// Makes what takes a dragged pane, for a widget to add.
+pub fn pane_target() -> gtk::DropTarget {
+    gtk::DropTarget::new(DraggedPane::static_type(), DRAG_ACTIONS)
 }
+
+/// The answer to a pane that is over a target, which takes it here or not.
+pub fn answer(target: &gtk::DropTarget, takes: bool) -> gdk::DragAction {
+    let offered = target.current_drop().map_or(DRAG_ACTIONS, |drop| drop.actions());
+    if !takes {
+        gdk::DragAction::empty()
+    } else if offered.contains(gdk::DragAction::MOVE) {
+        gdk::DragAction::MOVE
+    } else {
+        offered
+    }
+}
+
+/// A drag of a pane moves it. With Ctrl held, a desktop can ask for a copy,
+/// and that moves the pane too.
+const DRAG_ACTIONS: gdk::DragAction = gdk::DragAction::MOVE.union(gdk::DragAction::COPY);
+
+/// The most room that the picture of a dragged pane takes, in pixels.
+const PREVIEW_SIZE: f64 = 280.0;
+
+/// The room around that picture for its shadow, in pixels.
+const PREVIEW_MARGIN: i32 = 32;
 
 /// What the keys that are held make of a drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,12 +189,13 @@ pub struct PaneDrag {
     /// The floating layer that the pane is in, if it is in one.
     layer_id: Option<String>,
     pane: gtk::Widget,
-    /// Whether the pointer has moved far enough to count as a drag.
-    moving: bool,
+    /// Where the press was, in the layout's pixels.
+    press: (f64, f64),
+    /// The picture of the pane under the pointer, once the pointer has moved
+    /// far enough to count as a drag.
+    preview: Option<gtk::Widget>,
     /// The pane under the pointer, and what a drop there does.
     target: Option<(Tile, Placement)>,
-    /// Whether the pointer is outside the layout.
-    outside: bool,
 }
 
 /// The smallest a floating layer gets, in fractions of the layout's size.
@@ -314,9 +336,8 @@ mod imp {
         pub on_layer_press: RefCell<Option<PressHandler>>,
         pub tiles: RefCell<Vec<Tile>>,
         pub pane_drag: RefCell<Option<PaneDrag>>,
-        pub pane_gesture: gtk::GestureDrag,
+        pub pane_source: gtk::DragSource,
         pub on_drop: RefCell<Option<DropHandler>>,
-        pub on_outside: RefCell<Option<OutsideHandler>>,
         /// Shows where the dragged pane goes, over the panes.
         pub drop_mark: gtk::Box,
     }
@@ -506,17 +527,20 @@ mod imp {
             self.drop_mark.set_can_target(false);
             self.drop_mark.set_visible(false);
             self.drop_mark.set_parent(&*widget);
-            let pane_drag = &self.pane_gesture;
-            pane_drag.set_propagation_phase(gtk::PropagationPhase::Capture);
-            pane_drag.connect_drag_begin(glib::clone!(
+            let source = &self.pane_source;
+            source.set_actions(DRAG_ACTIONS);
+            source.set_propagation_phase(gtk::PropagationPhase::Capture);
+            source.connect_begin(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |gesture, x, y| {
+                move |gesture, sequence| {
                     let hold = Hold::of(gesture.current_event_state());
-                    let Some((tile, pane)) = this.pane_to_drag(x, y, hold) else {
+                    let press = gesture.point(sequence).unwrap_or_default();
+                    let Some((tile, pane)) = this.pane_to_drag(press.0, press.1, hold) else {
                         gesture.set_state(gtk::EventSequenceState::Denied);
                         return;
                     };
+                    // The program in the pane must not see the press.
                     if hold == Hold::Pane {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
                     }
@@ -524,51 +548,73 @@ mod imp {
                         block_id: tile.block_id,
                         layer_id: tile.layer_id,
                         pane,
-                        moving: false,
+                        press,
+                        preview: None,
                         target: None,
-                        outside: false,
                     }));
                 }
             ));
-            pane_drag.connect_drag_update(glib::clone!(
+            source.connect_prepare(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |gesture, dx, dy| {
-                    if let Some((x, y)) = gesture.start_point() {
-                        this.drag_pane(gesture, (x, y), (dx, dy));
-                    }
+                #[upgrade_or]
+                None,
+                move |_, _, _| {
+                    let picked_up = this.pane_drag.borrow().is_some();
+                    picked_up.then(|| gdk::ContentProvider::for_value(&DraggedPane.to_value()))
                 }
             ));
-            // A canceled gesture also ends, and must not drop the pane.
-            pane_drag.connect_cancel(glib::clone!(
+            source.connect_drag_begin(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |_, _| {
-                    if let Some(drag) = this.end_pane_drag()
-                        && drag.outside
-                    {
-                        this.tell_outside(&drag.block_id, Outside::Back);
-                    }
-                }
+                move |_, drag| this.show_preview(drag)
             ));
-            pane_drag.connect_drag_end(glib::clone!(
+            source.connect_drag_end(glib::clone!(
                 #[weak(rename_to = this)]
                 self,
                 move |_, _, _| {
-                    let Some(drag) = this.end_pane_drag() else {
-                        return;
-                    };
-                    if drag.outside {
-                        this.tell_outside(&drag.block_id, Outside::Drop);
-                        return;
-                    }
-                    let on_drop = this.on_drop.borrow().clone();
-                    if let (Some((tile, placement)), Some(on_drop)) = (drag.target, on_drop) {
-                        on_drop(&drag.block_id, &tile.block_id, placement);
-                    }
+                    this.end_pane_drag();
                 }
             ));
-            widget.add_controller(pane_drag.clone());
+            widget.add_controller(source.clone());
+
+            let target = pane_target();
+            target.connect_motion(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[upgrade_or]
+                gdk::DragAction::empty(),
+                move |target, x, y| answer(target, this.aim_pane(Some((x, y))))
+            ));
+            target.connect_leave(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| {
+                    this.aim_pane(None);
+                }
+            ));
+            target.connect_drop(glib::clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[upgrade_or]
+                false,
+                move |_, _, x, y| {
+                    // GTK says that the pane left before it says that it was
+                    // dropped, so the mark is gone by now.
+                    this.aim_pane(Some((x, y)));
+                    let drag = this.end_pane_drag();
+                    let on_drop = this.on_drop.borrow().clone();
+                    let Some((drag, on_drop)) = drag.zip(on_drop) else {
+                        return false;
+                    };
+                    let Some((tile, placement)) = drag.target else {
+                        return false;
+                    };
+                    on_drop(&drag.block_id, &tile.block_id, placement);
+                    true
+                }
+            ));
+            widget.add_controller(target);
 
             let motion = gtk::EventControllerMotion::new();
             motion.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -579,7 +625,6 @@ mod imp {
                     let hold = Hold::of(controller.current_event_state());
                     let float = this.float_at(x, y, None);
                     let cursor = match float {
-                        _ if this.is_dragging_pane() => Some("grabbing"),
                         Some((_, None)) if hold != Hold::Nothing => Some("grab"),
                         Some((
                             _,
@@ -613,10 +658,6 @@ mod imp {
     }
 
     impl PaneLayout {
-        pub fn is_dragging_pane(&self) -> bool {
-            self.pane_drag.borrow().as_ref().is_some_and(|drag| drag.moving)
-        }
-
         /// The pane that a drag from a point, in pixels, picks up.
         fn pane_to_drag(&self, x: f64, y: f64, hold: Hold) -> Option<(Tile, gtk::Widget)> {
             let tile = match self.float_at(x, y, None) {
@@ -670,13 +711,6 @@ mod imp {
             Some((tile, placement))
         }
 
-        fn tell_outside(&self, block_id: &str, what: Outside) {
-            let on_outside = self.on_outside.borrow().clone();
-            if let Some(on_outside) = on_outside {
-                on_outside(block_id, what);
-            }
-        }
-
         /// The pane of the floating layer that is being dragged, if the layer
         /// has only one.
         fn dragged_float_pane(&self) -> Option<String> {
@@ -706,51 +740,64 @@ mod imp {
             }
         }
 
-        /// Follows the pointer with the pane that it drags.
-        fn drag_pane(&self, gesture: &gtk::GestureDrag, start: (f64, f64), moved: (f64, f64)) {
-            let (x, y) = (start.0 + moved.0, start.1 + moved.1);
-            let layout = self.obj();
-            let (width, height) = (f64::from(layout.width()), f64::from(layout.height()));
-            let mut drag = self.pane_drag.borrow_mut();
-            let Some(this) = drag.as_mut() else {
+        /// Puts a small picture of the dragged pane under the pointer, held
+        /// where the press was.
+        fn show_preview(&self, drag: &gdk::Drag) {
+            let mut pane_drag = self.pane_drag.borrow_mut();
+            let Some(this) = pane_drag.as_mut() else {
                 return;
             };
-            if !this.moving {
-                if moved.0.hypot(moved.1) < MOVE_THRESHOLD {
-                    return;
-                }
-                this.moving = true;
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                this.pane.add_css_class("dragging");
-                layout.set_cursor_from_name(Some("grabbing"));
+            let (width, height) = (f64::from(this.pane.width()), f64::from(this.pane.height()));
+            let scale = (PREVIEW_SIZE / width.max(height)).min(1.0);
+            // As it is now, before it dims.
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(&this.pane)).snapshot(&snapshot, width * scale, height * scale);
+            let size = graphene::Size::new((width * scale) as f32, (height * scale) as f32);
+            let picture = gtk::Picture::new();
+            picture.set_paintable(snapshot.to_paintable(Some(&size)).as_ref());
+            let preview = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            preview.add_css_class("pane-preview");
+            preview.set_overflow(gtk::Overflow::Hidden);
+            preview.set_margin_top(PREVIEW_MARGIN);
+            preview.set_margin_bottom(PREVIEW_MARGIN);
+            preview.set_margin_start(PREVIEW_MARGIN);
+            preview.set_margin_end(PREVIEW_MARGIN);
+            preview.append(&picture);
+            gtk::DragIcon::for_drag(drag).set_child(Some(&preview));
+            let press = graphene::Point::new(this.press.0 as f32, this.press.1 as f32);
+            if let Some(press) = self.obj().compute_point(&this.pane, &press) {
+                let hotspot = |at: f32| PREVIEW_MARGIN + (f64::from(at) * scale) as i32;
+                drag.set_hotspot(hotspot(press.x()), hotspot(press.y()));
             }
-            let target = self.target_at(&this.block_id, this.layer_id.as_deref(), x, y);
+            this.pane.add_css_class("dragging");
+            this.preview = Some(preview.upcast());
+        }
+
+        /// Marks where the dragged pane goes if it is dropped at a point, in
+        /// pixels. Returns whether it goes anywhere.
+        fn aim_pane(&self, point: Option<(f64, f64)>) -> bool {
+            let mut drag = self.pane_drag.borrow_mut();
+            // The pane can come from another window. A press that never became
+            // a drag can be left here then.
+            let Some(this) = drag.as_mut().filter(|drag| drag.preview.is_some()) else {
+                return false;
+            };
+            let target = point.and_then(|(x, y)| self.target_at(&this.block_id, this.layer_id.as_deref(), x, y));
+            let takes = target.is_some();
             if target != this.target {
-                self.drop_mark.set_visible(target.is_some());
+                self.drop_mark.set_visible(takes);
                 this.target = target;
-                layout.queue_allocate();
+                self.obj().queue_allocate();
             }
-            let outside = !contains([0.0, 0.0, width, height], x, y);
-            let was_outside = std::mem::replace(&mut this.outside, outside);
-            let block_id = this.block_id.clone();
-            // The handler can change what the layout shows.
-            std::mem::drop(drag);
-            if outside {
-                self.tell_outside(&block_id, Outside::At(x, y));
-            } else if was_outside {
-                self.tell_outside(&block_id, Outside::Back);
-            }
+            takes
         }
 
         /// Forgets the drag of a pane, and says what it was if it had begun.
-        fn end_pane_drag(&self) -> Option<PaneDrag> {
+        pub fn end_pane_drag(&self) -> Option<PaneDrag> {
             let drag = self.pane_drag.take()?;
             drag.pane.remove_css_class("dragging");
             self.drop_mark.set_visible(false);
-            if drag.moving {
-                self.obj().set_cursor(None);
-            }
-            drag.moving.then_some(drag)
+            drag.preview.is_some().then_some(drag)
         }
 
         /// Where the dragged pane goes if it is dropped now.
@@ -1225,24 +1272,44 @@ impl PaneLayout {
         }
     }
 
-    /// Sets what happens to a dragged pane outside the layout.
-    pub fn connect_pane_outside(&self, on_outside: impl Fn(&str, Outside) + 'static) {
-        self.imp().on_outside.replace(Some(Rc::new(on_outside)));
-    }
-
     /// Sets what happens when a pane is dropped on another: the dragged
     /// pane, the other, and where it goes.
     pub fn connect_pane_drop(&self, on_drop: impl Fn(&str, &str, Placement) + 'static) {
         self.imp().on_drop.replace(Some(Rc::new(on_drop)));
     }
 
+    /// What the pointer picks up panes with.
+    pub fn pane_source(&self) -> &gtk::DragSource {
+        &self.imp().pane_source
+    }
+
     /// Puts a dragged pane back. Returns whether there was one.
     pub fn cancel_pane_drag(&self) -> bool {
-        let dragging = self.imp().is_dragging_pane();
+        let dragging = self.take_dragged_pane().is_some();
         if dragging {
-            self.imp().pane_gesture.reset();
+            self.imp().pane_source.drag_cancel();
         }
         dragging
+    }
+
+    /// The pane that is being dragged.
+    pub fn dragged_pane(&self) -> Option<String> {
+        let drag = self.imp().pane_drag.borrow();
+        let drag = drag.as_ref().filter(|drag| drag.preview.is_some())?;
+        Some(drag.block_id.clone())
+    }
+
+    /// Ends the drag of a pane that something else takes, and says which pane
+    /// it was.
+    pub fn take_dragged_pane(&self) -> Option<String> {
+        self.imp().end_pane_drag().map(|drag| drag.block_id)
+    }
+
+    /// The size of the picture under the pointer, while it shows.
+    pub fn preview_size(&self) -> Option<[i32; 2]> {
+        let drag = self.imp().pane_drag.borrow();
+        let preview = drag.as_ref()?.preview.as_ref().filter(|preview| preview.is_mapped())?;
+        Some([preview.width(), preview.height()])
     }
 
     /// Where a dragged pane goes if it is dropped now, in fractions of the

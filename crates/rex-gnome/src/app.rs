@@ -131,7 +131,7 @@ pub struct App {
     pub(crate) pane_over: RefCell<Option<crate::pane_drop::TabTarget>>,
     pub(crate) pane_hold: RefCell<Option<glib::SourceId>>,
     /// The point where a dragged pane scrolls the tabs, while it does.
-    pub(crate) pane_outside_at: Cell<Option<(f64, f64)>>,
+    pub(crate) pane_over_view_at: Cell<Option<(f64, f64)>>,
     /// The tabs of the toolbar, in order.
     pub(crate) tab_buttons: RefCell<Vec<TabButton>>,
     /// The active tab and the number of tabs that the tray last scrolled to.
@@ -447,7 +447,7 @@ impl App {
             tab_drag_start: Cell::new(None),
             pane_over: RefCell::new(None),
             pane_hold: RefCell::new(None),
-            pane_outside_at: Cell::new(None),
+            pane_over_view_at: Cell::new(None),
             tab_buttons: RefCell::default(),
             revealed_tab: RefCell::default(),
             tray_follows: Cell::new(true),
@@ -832,11 +832,8 @@ impl App {
             app,
             move |block_id, other, placement| app.drop_pane(block_id, other, placement)
         ));
-        app.layout.connect_pane_outside(glib::clone!(
-            #[weak]
-            app,
-            move |block_id, what| app.pane_outside(block_id, what)
-        ));
+        app.take_panes(&app.tab_scroller);
+        app.take_panes(&sidebar_scroller);
 
         app.palette.set_on_close(glib::clone!(
             #[weak]
@@ -3541,6 +3538,7 @@ impl App {
             Some([x + offset_x, y + offset_y, width, height])
         }));
         state["pane_drop"] = json!(self.layout.drop_rect());
+        state["pane_preview"] = json!(self.layout.preview_size());
         state["sidebar_filter_bounds"] = json!(place(self.sidebar_filter.upcast_ref()));
         state["sidebar_add_bounds"] = json!(place(self.sidebar_add.upcast_ref()));
         state["palette_bounds"] = json!(place(self.palette.card()));

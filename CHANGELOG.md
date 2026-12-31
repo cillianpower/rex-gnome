@@ -22,7 +22,7 @@
 ### Panes
 
 - Panes move when the layout changes. A new pane slides in from its edge, a closed pane slides out, and a zoomed pane grows over the others. The text in a pane stays still while the pane moves. The setting is in Settings > Interface > Animation. It is Snappy, Natural, or Off, as in Rex for Mac. It is for panes only. The sidebar slides as in other GNOME apps. The app does not animate when the desktop has animations off.
-- Drag a pane by its header onto another pane. In the middle of that pane, the two swap. Near an edge, the dragged pane goes to that side. A mark shows the new place. Escape cancels the drag.
+- Drag a pane by its header onto another pane. In the middle of that pane, the two swap. Near an edge, the dragged pane goes to that side. A mark shows the new place, and a small picture of the pane follows the pointer. Escape cancels the drag.
 - Drop a pane on a tab to move it there, in the toolbar or in the sidebar. Drop it between two tabs to give it a tab of its own. Hold it over a tab for a moment to show that tab. The tabs scroll at their ends.
 - Hold Ctrl+Alt to pick up a pane from anywhere on it. This also takes a floating pane back into the layout.
 - Hold Ctrl+Alt while you drag a floating pane by its header, and a mark shows where it docks.

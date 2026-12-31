@@ -5,13 +5,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{glib, graphene};
+use gtk::{gdk, glib, graphene};
 use rex_protocol::TERMINAL_SHELL_FLAVOR;
 use rex_protocol::types::{Created, WindowView};
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::layout::Outside;
+use crate::layout::{answer, pane_target};
 use crate::rows::SidebarItem;
 
 /// How long a pane stays over a tab before the tab shows.
@@ -74,45 +74,70 @@ fn scroll_step(at: f64, length: f64) -> f64 {
 }
 
 impl App {
-    /// Follows a dragged pane outside the panes, and drops it on the tabs.
-    pub(crate) fn pane_outside(self: &Rc<Self>, block_id: &str, what: Outside) {
-        match what {
-            Outside::At(x, y) => {
-                self.aim_at_tabs(block_id, x, y);
-                self.scroll_tabs(block_id, x, y);
+    /// Lets a dragged pane drop on the tabs in this view.
+    pub(crate) fn take_panes(self: &Rc<Self>, view: &gtk::ScrolledWindow) {
+        let target = pane_target();
+        target.connect_motion(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            #[weak]
+            view,
+            #[upgrade_or]
+            gdk::DragAction::empty(),
+            move |target, x, y| {
+                app.scroll_tabs(&view, x, y);
+                answer(target, app.aim_at_tabs(&view, x, y))
             }
-            Outside::Back => {
-                self.pane_outside_at.set(None);
-                self.mark_drop(None);
+        ));
+        target.connect_leave(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_| app.forget_drop()
+        ));
+        // A canceled drag does not leave first on every desktop.
+        self.layout.pane_source().connect_drag_end(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, _, _| app.forget_drop()
+        ));
+        target.connect_drop(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            #[weak]
+            view,
+            #[upgrade_or]
+            false,
+            move |_, _, x, y| {
+                // GTK says that the pane left before it says that it was
+                // dropped, so the mark is gone by now.
+                let drop = app.tab_target(&view, x, y).map(|target| target.drop);
+                let Some((block_id, drop)) = app.layout.take_dragged_pane().zip(drop) else {
+                    return false;
+                };
+                app.drop_on_tabs(&block_id, drop);
+                true
             }
-            Outside::Drop => {
-                self.pane_outside_at.set(None);
-                let drop = self.pane_over.borrow().as_ref().map(|target| target.drop.clone());
-                self.mark_drop(None);
-                if let Some(drop) = drop {
-                    self.drop_on_tabs(block_id, drop);
-                }
-            }
-        }
+        ));
+        view.add_css_class("takes-panes");
+        view.add_controller(target);
     }
 
-    fn aim_at_tabs(self: &Rc<Self>, block_id: &str, x: f64, y: f64) {
-        let target = self.tab_target(block_id, x, y);
+    fn forget_drop(self: &Rc<Self>) {
+        self.pane_over_view_at.set(None);
+        self.mark_drop(None);
+    }
+
+    /// Marks where a dragged pane goes on the tabs if it is dropped at a point
+    /// of their view. Returns whether it goes anywhere.
+    fn aim_at_tabs(self: &Rc<Self>, view: &gtk::ScrolledWindow, x: f64, y: f64) -> bool {
+        let target = self.tab_target(view, x, y);
+        let takes = target.is_some();
         self.mark_drop(target);
+        takes
     }
 
-    /// A point of the panes, in pixels, as a point of a widget that shows, if
-    /// it is inside.
-    fn point_in(&self, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) -> Option<(f64, f64)> {
-        let point = self
-            .layout
-            .compute_point(widget, &graphene::Point::new(x as f32, y as f32))?;
-        let (x, y) = (f64::from(point.x()), f64::from(point.y()));
-        let inside = x >= 0.0 && y >= 0.0 && x <= f64::from(widget.width()) && y <= f64::from(widget.height());
-        (inside && widget.is_mapped()).then_some((x, y))
-    }
-
-    fn tab_target(&self, block_id: &str, x: f64, y: f64) -> Option<TabTarget> {
+    fn tab_target(&self, view: &gtk::ScrolledWindow, x: f64, y: f64) -> Option<TabTarget> {
+        let block_id = &self.layout.dragged_pane()?;
         let (host, session_id) = self.selected()?;
         let session = host.session(&session_id)?;
         let from = window_of(&session.view.windows, block_id)?;
@@ -124,16 +149,15 @@ impl App {
             .map(|window| window.window_id.as_str())
             .collect();
 
-        // The tabs that take the pane, and whether they are side by side.
-        let (tabs, across): (Vec<(String, gtk::Widget)>, bool) = if self.point_in(&self.tab_scroller, x, y).is_some() {
+        // The tabs that take the pane. Those of the toolbar are side by side.
+        let across = *view == self.tab_scroller;
+        let tabs: Vec<(String, gtk::Widget)> = if across {
             let tabs = self.tab_buttons.borrow();
             let tabs = tabs
                 .iter()
                 .map(|tab| (tab.key.window_id.clone(), tab.item.clone().upcast()));
-            (tabs.collect(), true)
+            tabs.collect()
         } else {
-            let view = self.sidebar.ancestor(gtk::ScrolledWindow::static_type())?;
-            self.point_in(&view, x, y)?;
             let items = self.sidebar_items();
             let (host, session_id) = (&host, &session_id);
             let tabs = items.iter().enumerate().filter_map(|(index, item)| match item {
@@ -147,12 +171,16 @@ impl App {
                 }
                 _ => None,
             });
-            (tabs.collect(), false)
+            tabs.collect()
         };
         let widget_of = |id: &str| tabs.iter().find(|(tab, _)| tab == id).map(|(_, widget)| widget.clone());
 
         let over = tabs.iter().find_map(|(id, tab)| {
-            let (x, y) = self.point_in(tab, x, y)?;
+            let point = view.compute_point(tab, &graphene::Point::new(x as f32, y as f32))?;
+            let (x, y) = (f64::from(point.x()), f64::from(point.y()));
+            if !tab.contains(x, y) {
+                return None;
+            }
             let share = if across {
                 x / f64::from(tab.width())
             } else {
@@ -217,48 +245,42 @@ impl App {
     }
 
     /// Scrolls the tabs while a dragged pane is close to one of their ends.
-    fn scroll_tabs(self: &Rc<Self>, block_id: &str, x: f64, y: f64) {
-        let running = self.pane_outside_at.replace(Some((x, y))).is_some();
-        if running || self.tabs_to_scroll(x, y).is_none() {
+    fn scroll_tabs(self: &Rc<Self>, view: &gtk::ScrolledWindow, x: f64, y: f64) {
+        let running = self.pane_over_view_at.replace(Some((x, y))).is_some();
+        if running || self.tabs_to_scroll(view, x, y).is_none() {
             // Only a timer that runs needs the point.
             if !running {
-                self.pane_outside_at.set(None);
+                self.pane_over_view_at.set(None);
             }
             return;
         }
         let weak = Rc::downgrade(self);
-        let block_id = block_id.to_owned();
+        let view = view.clone();
         glib::timeout_add_local(Duration::from_millis(16), move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            let Some((x, y)) = app.pane_outside_at.get() else {
+            let Some((x, y)) = app.pane_over_view_at.get() else {
                 return glib::ControlFlow::Break;
             };
-            let Some((view, step)) = app.tabs_to_scroll(x, y) else {
-                app.pane_outside_at.set(None);
+            let Some((adjustment, step)) = app.tabs_to_scroll(&view, x, y) else {
+                app.pane_over_view_at.set(None);
                 return glib::ControlFlow::Break;
             };
             app.tray_follows.set(false);
-            view.set_value(view.value() + step);
-            app.aim_at_tabs(&block_id, x, y);
+            adjustment.set_value(adjustment.value() + step);
+            app.aim_at_tabs(&view, x, y);
             glib::ControlFlow::Continue
         });
     }
 
-    fn tabs_to_scroll(&self, x: f64, y: f64) -> Option<(gtk::Adjustment, f64)> {
-        let (view, step) = if let Some((x, _)) = self.point_in(&self.tab_scroller, x, y) {
-            let step = scroll_step(x, f64::from(self.tab_scroller.width()));
-            (self.tab_scroller.hadjustment(), step)
+    fn tabs_to_scroll(&self, view: &gtk::ScrolledWindow, x: f64, y: f64) -> Option<(gtk::Adjustment, f64)> {
+        let (adjustment, step) = if *view == self.tab_scroller {
+            (view.hadjustment(), scroll_step(x, f64::from(view.width())))
         } else {
-            let view = self
-                .sidebar
-                .ancestor(gtk::ScrolledWindow::static_type())
-                .and_downcast::<gtk::ScrolledWindow>()?;
-            let (_, y) = self.point_in(&view, x, y)?;
             (view.vadjustment(), scroll_step(y, f64::from(view.height())))
         };
-        (step != 0.0).then_some((view, step))
+        (step != 0.0).then_some((adjustment, step))
     }
 
     fn drop_on_tabs(self: &Rc<Self>, block_id: &str, drop: TabDrop) {
