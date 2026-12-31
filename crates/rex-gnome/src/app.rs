@@ -248,6 +248,9 @@ impl App {
         let sidebar_filter = gtk::SearchEntry::new();
         sidebar_filter.set_placeholder_text(Some("Filter"));
         sidebar_filter.set_hexpand(true);
+        // At its own height, as the buttons of a header bar are. A theme's
+        // bar can be higher than its fields.
+        sidebar_filter.set_valign(gtk::Align::Center);
         // It shares the row with the window's buttons, which many desktops
         // don't have on this side, or not at all.
         sidebar_header.set_title_widget(Some(&sidebar_filter));

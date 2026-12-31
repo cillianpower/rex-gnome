@@ -3876,6 +3876,18 @@ def test_sidebar_top(h):
         h.shot("sidebar-top")
         expect(toolbar[1] <= y and y + height <= toolbar[1] + toolbar[3], f"the filter is at {y}, not in the top bar")
         expect(width > 120, f"the filter is only {width} wide")
+
+        # A theme can make the field smaller than the bar around it.
+        with user_styles(h, "sidebar-top", """
+                headerbar { min-height: 28px; }
+                headerbar > windowhandle > box { padding: 0 4px; }
+                headerbar button, headerbar entry { min-height: 20px; }
+                """):
+            h.until("the sidebar with the styles", lambda: h.state()["sidebar_filter_bounds"][0] >= 0)
+            _, y, _, height = h.state()["sidebar_filter_bounds"]
+            room = y - h.state()["toolbar"]["bounds"][1]
+            h.shot("sidebar-top-small")
+            expect(height == 20 and room >= 4, f"the filter is {height} high, with {room} over it")
     finally:
         h.do("client.sidebar.toggle")
 
