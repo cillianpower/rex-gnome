@@ -17,6 +17,8 @@ pub struct DesktopKey {
     modifiers: gdk::ModifierType,
     /// The key's name in GDK, in small letters.
     key: String,
+    /// The key as key bindings spell it, if they can.
+    binding: Option<String>,
     /// What the desktop does with it. Empty when nothing says so.
     pub title: String,
 }
@@ -37,6 +39,13 @@ impl DesktopKeys {
         Some(Self { desktop: "niri", keys })
     }
 
+    /// Whether the desktop takes a key, as key bindings spell it.
+    pub fn takes(&self, binding: &str) -> bool {
+        self.keys
+            .iter()
+            .any(|key| key.binding.as_deref().is_some_and(|taken| same_binding(taken, binding)))
+    }
+
     /// What the desktop does with a key press. `names` are the names that
     /// the key can have: what it types without shift, and with it.
     pub fn find(&self, names: &[gdk::Key], state: gdk::ModifierType) -> Option<&DesktopKey> {
@@ -50,6 +59,18 @@ impl DesktopKeys {
             .iter()
             .find(|key| key.modifiers == state && names.contains(&key.key))
     }
+}
+
+/// Whether two spellings are one key, whatever the order of their modifiers.
+fn same_binding(a: &str, b: &str) -> bool {
+    // The key itself can be `+`, so it is not split off.
+    let split = |key: &str| {
+        let at = key[..key.len().saturating_sub(1)].rfind('+').map_or(0, |at| at + 1);
+        let mut modifiers: Vec<String> = key[..at].split_terminator('+').map(str::to_owned).collect();
+        modifiers.sort_unstable();
+        (modifiers, key[at..].to_owned())
+    };
+    split(a) == split(b)
 }
 
 fn bindable_modifiers() -> gdk::ModifierType {
@@ -200,14 +221,16 @@ fn parse_key(spec: &str, title: &str, mod_key: gdk::ModifierType) -> Option<Desk
         .split('_')
         .map(|part| part[..part.len().min(1)].to_uppercase() + part.get(1..).unwrap_or_default())
         .collect();
-    let key = [name, &small, &capitals.join("_")]
+    let found = [name, &small, &capitals.join("_")]
         .into_iter()
-        .find_map(gdk::Key::from_name)
+        .find_map(gdk::Key::from_name);
+    let key = found
         .and_then(|key| key.name())
         .map_or_else(|| name.to_lowercase(), |name| name.to_lowercase());
     Some(DesktopKey {
         modifiers,
         key,
+        binding: found.and_then(|key| crate::keys::binding_spelling(key, modifiers)),
         title: title.to_owned(),
     })
 }
@@ -484,6 +507,17 @@ mod tests {
             gdk::Key::f,
         ] {
             assert_eq!(title(&keys, key, SUPER), None, "{key:?}");
+        }
+        for (binding, taken) in [
+            ("shift+cmd+/", true),
+            ("cmd+shift+/", true),
+            ("cmd+/", false),
+            ("cmd+t", true),
+            ("ctrl+space", true),
+            ("ctrl+cmd+pageup", true),
+            ("cmd++", false),
+        ] {
+            assert_eq!(keys.takes(binding), taken, "{binding}");
         }
         // Caps Lock is not a part of a shortcut.
         assert_eq!(

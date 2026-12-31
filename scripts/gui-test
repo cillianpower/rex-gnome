@@ -616,6 +616,86 @@ def test_shortcuts(h):
     h.until("the first pane to have the keyboard again", lambda: h.pane(first)["has_keyboard_focus"])
 
 
+def test_more_shortcuts(h):
+    """The keys for the other side of a split, the next pane, and the way back."""
+    session_id, first = h.fresh_session("more-shortcuts")
+
+    def order():
+        """The panes from left to right, then from top to bottom."""
+        panes = [pane for pane in h.state()["panes"] if pane["on_screen"]]
+        return [pane["block_id"] for pane in sorted(panes, key=lambda pane: pane["shown"][:2])]
+
+    def focused():
+        return h.blocks(session_id)[1]["focused_block_id"]
+
+    h.key("ctrl+alt+o")
+    h.until("Ctrl+Alt+O to split left", lambda: len(order()) == 2 and order()[1] == first)
+    left = order()[0]
+    h.until("the new pane to have the focus", lambda: focused() == left and h.pane(left)["has_keyboard_focus"])
+    h.key("ctrl+alt+e")
+    h.until("Ctrl+Alt+E to split up", lambda: len(order()) == 3 and order()[1] == left)
+    top = order()[0]
+    h.until("the pane above to have the focus", lambda: focused() == top and h.pane(top)["has_keyboard_focus"])
+    h.key("ctrl+shift+bracketright")
+    h.until("Ctrl+Shift+] to go to the next pane", lambda: focused() == left)
+    h.until("the keyboard to follow", lambda: h.pane(left)["has_keyboard_focus"])
+    h.key("ctrl+shift+bracketleft")
+    h.until("Ctrl+Shift+[ to go to the one before", lambda: focused() == top)
+    h.until("the keyboard to follow", lambda: h.pane(top)["has_keyboard_focus"])
+    h.key("ctrl+alt+bracketleft")
+    h.until("Ctrl+Alt+[ to go back", lambda: focused() == left)
+    h.key("ctrl+shift+d")
+    h.until("Ctrl+Shift+D to split where it fits best", lambda: len(h.blocks(session_id)[0]) == 4)
+
+
+def test_super_shortcuts(h):
+    """The keys of Rex for Mac work with Super when a setting asks for them, but not those that niri takes."""
+    niri = os.path.join(h.dir, "config", "niri")
+    os.makedirs(niri)
+    with open(os.path.join(niri, "config.kdl"), "w") as file:
+        file.write("binds { Mod+D { spawn \"x\"; }; Ctrl+Shift+K { quit; }; }\n")
+    setting = "client.setting.interface.keyboard_trackpad.super_shortcuts"
+    h.stop_app()
+    h.start_app(NIRI_SOCKET="/nonexistent")
+    try:
+        session_id, _ = h.fresh_session("super")
+
+        def rows():
+            return h.state()["shortcut_rows"]
+
+        h.do("client.settings", {"section": "shortcuts"})
+        h.until("the rows of the shortcuts", rows)
+        expect(rows()["client.tab.new"]["keys"] != "Super+T", "a key on Super is there without the setting")
+        # A key that niri takes has a mark, whoever bound it.
+        expect(rows()["session.switch"]["taken"], "Change Session does not say that niri takes its key")
+        expect(not rows()["session.new"]["taken"], "New Session says that niri takes its key")
+        h.do(setting, {"value": True})
+        h.until("the rows to show the keys on Super", lambda: rows()["session.switch"]["keys"] == "Super+K")
+        expect(not rows()["session.switch"]["taken"], "Super+K has the mark of the key before it")
+        # niri takes Super+D, so the action shows the other key of the Mac.
+        expect(rows()["pane.split.right"]["keys"] == "Shift+Super+→", f"Split Pane Right has {rows()['pane.split.right']}")
+        time.sleep(0.3)
+        h.shot("settings-shortcuts-super")
+        h.key("Escape")
+        h.until("Settings to close", lambda: not h.state()["dialog_open"])
+        h.key("super+t")
+        h.until("Super+T to open a tab", lambda: h.tabs(session_id) == (2, 1))
+        h.key("super+shift+Right")
+        h.until("Shift+Super+Right to split", lambda: len(h.blocks(session_id)[0]) == 2)
+        # The usual keys still work.
+        h.key("ctrl+shift+t")
+        h.until("Ctrl+Shift+T to open a tab", lambda: h.tabs(session_id) == (3, 2))
+        h.do(setting, {"value": False})
+        time.sleep(0.5)
+        h.key("super+t")
+        time.sleep(0.5)
+        expect(h.tabs(session_id) == (3, 2), "Super+T still works without the setting")
+    finally:
+        shutil.rmtree(niri)
+        h.stop_app()
+        h.start_app()
+
+
 def test_config_bindings(h):
     """Keys from the server's init.lua: bindings, sequences, Lua, and modes."""
     session_id, block_id = h.fresh_session("config")
@@ -1779,12 +1859,12 @@ def test_recorded_shortcut(h):
     h.until("the action to be found", lambda: h.state()["palette_rows"][:1] == ["Split Pane Best Fit"])
     h.key("ctrl+Return")
     h.until("the recording dialog", lambda: h.state()["dialog_open"])
-    h.key("ctrl+alt+b")
+    h.key("ctrl+alt+k")
     h.until("the dialog to close", lambda: not h.state()["dialog_open"])
     keys = os.path.join(h.dir, "config", "rex-gnome", "keys.json")
-    h.until("the shortcut to be saved", lambda: "ctrl+alt+b" in open(keys).read())
+    h.until("the shortcut to be saved", lambda: "ctrl+alt+k" in open(keys).read())
     time.sleep(0.5)
-    h.key("ctrl+alt+b")
+    h.key("ctrl+alt+k")
     h.until("the recorded key to run the action", lambda: len(h.blocks(session_id)[0]) == 2)
     os.remove(keys)
     h.do("client.config.reload")
@@ -1820,7 +1900,7 @@ def test_shortcuts_in_settings(h):
         before = rows()
         first, second = sorted(before, key=lambda action: before[action]["change"][1])[:2]
         expect(not before[first]["reset"], "a row with its default keys offers to go back to them")
-        record(first, "ctrl+alt+b", "Ctrl+Alt+B")
+        record(first, "ctrl+alt+k", "Ctrl+Alt+K")
         expect(rows()[first]["change"][1] == before[first]["change"][1], "the list moved")
         record(second, "ctrl+alt+j", "Ctrl+Alt+J")
         h.shot("settings-shortcuts-changed")
@@ -1915,9 +1995,9 @@ def test_shortcut_in_use(h):
         open_recorder(second)
         h.key("ctrl+shift+k")
         h.until("the question", lambda: "Is in Use" in text())
-        h.key("ctrl+alt+b")
+        h.key("ctrl+alt+k")
         settings()
-        h.until("the second row to show the free key", lambda: rows()[second]["keys"] == "Ctrl+Alt+B")
+        h.until("the second row to show the free key", lambda: rows()[second]["keys"] == "Ctrl+Alt+K")
         h.until("Split Pane Right to have its key again", lambda: rows()["pane.split.right"]["keys"] == split)
         h.key("Escape")
         h.until("Escape to close Settings", lambda: not h.state()["dialog_open"])
@@ -4219,6 +4299,8 @@ TESTS = [
     ("editing-keys", test_editing_keys),
     ("composed-text", test_composed_text),
     ("shortcuts", test_shortcuts),
+    ("more-shortcuts", test_more_shortcuts),
+    ("super-shortcuts", test_super_shortcuts),
     ("config-bindings", test_config_bindings),
     ("palette", test_palette),
     ("prompts", test_prompts),

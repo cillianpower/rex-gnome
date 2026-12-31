@@ -307,7 +307,11 @@ const SECTIONS: &[Section] = &[
         name: "shortcuts",
         title: "Shortcuts",
         icon: "preferences-desktop-keyboard-shortcuts-symbolic",
-        groups: &[],
+        groups: &[Group {
+            title: "",
+            description: "",
+            entries: &[Setting("interface.keyboard_trackpad.super_shortcuts")],
+        }],
         more: Some(add_shortcuts),
     },
     Section {
@@ -659,6 +663,8 @@ fn add_hosts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPage) {
 pub(crate) struct ShortcutRow {
     action: &'static str,
     keys: glib::WeakRef<gtk::Label>,
+    /// Says that the desktop takes the keys.
+    taken: glib::WeakRef<gtk::Image>,
     reset: glib::WeakRef<gtk::Button>,
     record: glib::WeakRef<gtk::Button>,
 }
@@ -672,9 +678,23 @@ pub(crate) fn refresh_shortcuts(app: &App) {
     }
     let keymap = app.keymap();
     let recorded = crate::shortcuts::load();
+    let desktop = DesktopKeys::load();
     for row in rows.iter() {
-        if let (Some(keys), Some(reset)) = (row.keys.upgrade(), row.reset.upgrade()) {
+        if let (Some(keys), Some(reset), Some(taken)) = (row.keys.upgrade(), row.reset.upgrade(), row.taken.upgrade()) {
             let shortcut = keymap.shortcut_for(row.action, &Value::Null);
+            // The first key of a sequence is the one that has to get here.
+            let taker = desktop.as_ref().filter(|desktop| {
+                keymap
+                    .keys_for(row.action, &Value::Null)
+                    .and_then(|keys| keys.first())
+                    .is_some_and(|key| desktop.takes(key))
+            });
+            taken.set_visible(taker.is_some());
+            taken.set_tooltip_text(
+                taker
+                    .map(|desktop| format!("{} uses this key, so it does not reach this app", desktop.desktop))
+                    .as_deref(),
+            );
             keys.set_label(if shortcut.is_empty() { "None" } else { &shortcut });
             reset.set_visible(recorded.iter().any(|entry| entry.action == row.action));
         }
@@ -694,6 +714,7 @@ pub(crate) fn shortcut_rows_state(app: &App) -> Value {
         .filter_map(|row| {
             let state = json!({
                 "keys": row.keys.upgrade()?.label().as_str(),
+                "taken": row.taken.upgrade()?.is_visible(),
                 "reset": place(row.reset.upgrade()),
                 "change": place(row.record.upgrade()),
             });
@@ -726,6 +747,9 @@ fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPag
         label.add_css_class("dim-label");
         label.add_css_class("monospace");
         label.set_valign(gtk::Align::Center);
+        let taken = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        taken.add_css_class("warning");
+        row.add_suffix(&taken);
         row.add_suffix(&label);
         let reset = gtk::Button::from_icon_name("edit-undo-symbolic");
         reset.add_css_class("flat");
@@ -765,6 +789,7 @@ fn add_shortcuts(app: &Rc<App>, dialog: &adw::Dialog, page: &adw::PreferencesPag
         rows.push(ShortcutRow {
             action: name,
             keys: label.downgrade(),
+            taken: taken.downgrade(),
             reset: reset.downgrade(),
             record: record.downgrade(),
         });

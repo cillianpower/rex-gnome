@@ -346,19 +346,24 @@ impl Keymap {
         })
     }
 
-    /// The keys that run an action, written for people, such as
-    /// `Ctrl+Shift+T`. Empty when no key outside a mode runs it.
-    pub fn shortcut_for(&self, action: &str, args: &Value) -> String {
+    /// The keys that run an action, as bindings spell them. `None` when no
+    /// key outside a mode runs it.
+    pub fn keys_for(&self, action: &str, args: &Value) -> Option<&[String]> {
         self.bindings
             .iter()
             .enumerate()
             .find(|(index, binding)| {
                 binding.mode.is_none() && binding.action == action && binding.args == *args && !self.is_shadowed(*index)
             })
-            .map(|(_, binding)| {
-                binding
-                    .keys
-                    .iter()
+            .map(|(_, binding)| binding.keys.as_slice())
+    }
+
+    /// The keys that run an action, written for people, such as
+    /// `Ctrl+Shift+T`. Empty when no key outside a mode runs it.
+    pub fn shortcut_for(&self, action: &str, args: &Value) -> String {
+        self.keys_for(action, args)
+            .map(|keys| {
+                keys.iter()
                     .map(|key| keys::display_key(key))
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -537,7 +542,7 @@ mod tests {
         assert_eq!(action_of(keymap.lookup(None, &[key("ctrl+shift+t")])), "client.tab.new");
         assert_eq!(keymap.shortcut_for("client.tab.new", &Value::Null), "Ctrl+Shift+T");
         assert_eq!(keymap.shortcut_for("client.tab.goto", &json!({"index": 2})), "Alt+2");
-        assert_eq!(keymap.shortcut_for("pane.split.left", &Value::Null), "");
+        assert_eq!(keymap.shortcut_for("pane.balance", &Value::Null), "");
         // The later of two bindings for one action is the one shown.
         assert_eq!(
             keymap.shortcut_for("client.font.increase", &Value::Null),

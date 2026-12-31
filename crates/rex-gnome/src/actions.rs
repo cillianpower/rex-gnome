@@ -333,6 +333,14 @@ pub const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("alt+9", "client.tab.goto", r#"{"index": -1}"#),
     ("ctrl+shift+o", "pane.split.right", ""),
     ("ctrl+shift+e", "pane.split.down", ""),
+    // The same letters split to the other side.
+    ("ctrl+alt+o", "pane.split.left", ""),
+    ("ctrl+alt+e", "pane.split.up", ""),
+    ("ctrl+shift+d", "pane.split.auto", ""),
+    ("ctrl+shift+]", "pane.focus_next", ""),
+    ("ctrl+shift+[", "pane.focus_previous", ""),
+    ("ctrl+alt+]", "client.navigate.forward", ""),
+    ("ctrl+alt+[", "client.navigate.back", ""),
     ("ctrl+alt+left", "pane.focus.left", ""),
     ("ctrl+alt+right", "pane.focus.right", ""),
     ("ctrl+alt+up", "pane.focus.up", ""),
@@ -343,16 +351,27 @@ pub const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("ctrl+shift+c", "pane.copy", ""),
     ("ctrl+shift+v", "pane.paste", ""),
     ("ctrl+shift+f", "client.find.open", ""),
+    // As in GNOME's terminals.
+    ("ctrl+shift+g", "client.find.next", ""),
+    ("ctrl+shift+h", "client.find.previous", ""),
     ("ctrl+shift+b", "client.sidebar.toggle", ""),
     ("ctrl+shift+a", "client.sidebar.activity.toggle", ""),
     ("ctrl+=", "client.font.increase", ""),
     ("ctrl+shift+=", "client.font.increase", ""),
     ("ctrl+-", "client.font.decrease", ""),
     ("ctrl+0", "client.font.reset", ""),
+    ("ctrl+shift+s", "client.tab_style.toggle", ""),
+    ("ctrl+alt+b", "client.toolbar.reveal", ""),
+    ("ctrl+alt+shift+b", "client.pane_header.reveal", ""),
     ("ctrl+,", "client.settings", ""),
+    ("ctrl+shift+,", "client.diagnostics", ""),
+    ("ctrl+shift+.", "client.notice.dismiss", ""),
     ("f11", "client.window.fullscreen.toggle", ""),
     ("ctrl+alt+shift+n", "client.window.new", ""),
+    ("ctrl+shift+q", "client.window.close", ""),
     ("ctrl+alt+shift+w", "client.tab.close", ""),
+    ("ctrl+alt+u", "client.tab.unread", ""),
+    ("ctrl+alt+n", "session.new.on_host", ""),
     ("ctrl+shift+pageup", "client.tab.move.backward", ""),
     ("ctrl+shift+pagedown", "client.tab.move.forward", ""),
     ("ctrl+shift+r", "session.refresh", ""),
@@ -375,6 +394,101 @@ pub const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("shift+home", "client.scroll.top", ""),
     ("shift+end", "client.scroll.bottom", ""),
 ];
+
+/// The keys of Rex for Mac, with Super in place of Command. A setting adds
+/// them above the others.
+///
+/// The Mac's keys without Command are left out, because some of them do
+/// something else here. Copy and paste are in the Mac's own menu.
+pub const SUPER_BINDINGS: &[(&str, &str, &str)] = &[
+    ("shift+cmd+n", "client.window.new", ""),
+    ("shift+cmd+w", "client.window.close", ""),
+    ("ctrl+cmd+f", "client.window.fullscreen.toggle", ""),
+    ("shift+cmd+p", "client.palette.toggle", ""),
+    ("cmd+,", "client.settings", ""),
+    ("shift+cmd+,", "client.diagnostics", ""),
+    ("shift+cmd+.", "client.notice.dismiss", ""),
+    ("cmd+n", "session.new", ""),
+    ("alt+cmd+n", "session.new.on_host", ""),
+    ("cmd+k", "session.switch", ""),
+    ("shift+cmd+t", "session.undo_close", ""),
+    ("cmd+r", "session.refresh", ""),
+    ("cmd+t", "client.tab.new", ""),
+    ("alt+cmd+w", "client.tab.close", ""),
+    ("shift+cmd+]", "client.tab.next", ""),
+    ("shift+cmd+[", "client.tab.previous", ""),
+    ("cmd+1", "client.tab.goto", r#"{"index": 1}"#),
+    ("cmd+2", "client.tab.goto", r#"{"index": 2}"#),
+    ("cmd+3", "client.tab.goto", r#"{"index": 3}"#),
+    ("cmd+4", "client.tab.goto", r#"{"index": 4}"#),
+    ("cmd+5", "client.tab.goto", r#"{"index": 5}"#),
+    ("cmd+6", "client.tab.goto", r#"{"index": 6}"#),
+    ("cmd+7", "client.tab.goto", r#"{"index": 7}"#),
+    ("cmd+8", "client.tab.goto", r#"{"index": 8}"#),
+    ("cmd+9", "client.tab.goto", r#"{"index": -1}"#),
+    ("alt+cmd+u", "client.tab.unread", ""),
+    ("shift+cmd+left", "pane.split.left", ""),
+    ("shift+cmd+right", "pane.split.right", ""),
+    ("cmd+d", "pane.split.right", ""),
+    ("shift+cmd+up", "pane.split.up", ""),
+    ("shift+cmd+down", "pane.split.down", ""),
+    ("shift+cmd+d", "pane.split.down", ""),
+    ("cmd+enter", "pane.split.auto", ""),
+    ("alt+cmd+left", "pane.focus.left", ""),
+    ("alt+cmd+right", "pane.focus.right", ""),
+    ("alt+cmd+up", "pane.focus.up", ""),
+    ("alt+cmd+down", "pane.focus.down", ""),
+    ("cmd+]", "pane.focus_next", ""),
+    ("cmd+[", "pane.focus_previous", ""),
+    ("alt+cmd+[", "client.navigate.back", ""),
+    ("alt+cmd+]", "client.navigate.forward", ""),
+    ("alt+shift+cmd+left", "pane.move.left", ""),
+    ("alt+shift+cmd+right", "pane.move.right", ""),
+    ("alt+shift+cmd+up", "pane.move.up", ""),
+    ("alt+shift+cmd+down", "pane.move.down", ""),
+    ("alt+cmd+enter", "pane.float", ""),
+    ("alt+cmd+m", "pane.minimize_floating", ""),
+    ("alt+shift+cmd+enter", "pane.minimize_all_floating", ""),
+    ("shift+cmd+enter", "pane.zoom", ""),
+    ("cmd+w", "pane.close", ""),
+    ("shift+cmd+g", "pane.go_to_directory", ""),
+    ("cmd+p", "pane.go_to", ""),
+    ("ctrl+cmd+i", "pane.insert_path", ""),
+    ("shift+cmd+c", "pane.copy_mode.enter", ""),
+    ("cmd+c", "pane.copy", ""),
+    ("cmd+v", "pane.paste", ""),
+    ("cmd+up", "client.prompt.previous", ""),
+    ("cmd+down", "client.prompt.next", ""),
+    ("cmd+pageup", "client.scroll.page_up", ""),
+    ("cmd+pagedown", "client.scroll.page_down", ""),
+    ("cmd+home", "client.scroll.top", ""),
+    ("cmd+end", "client.scroll.bottom", ""),
+    ("cmd+f", "client.find.open", ""),
+    ("cmd+g", "client.find.next", ""),
+    ("alt+shift+cmd+g", "client.find.previous", ""),
+    ("shift+cmd+=", "client.font.increase", ""),
+    ("cmd+=", "client.font.increase", ""),
+    ("cmd+-", "client.font.decrease", ""),
+    ("cmd+0", "client.font.reset", ""),
+    ("cmd+/", "client.sidebar.toggle", ""),
+    ("cmd+.", "client.sidebar.activity.toggle", ""),
+    ("alt+cmd+f", "client.sidebar.filter.focus", ""),
+    ("shift+cmd+s", "client.tab_style.toggle", ""),
+    ("alt+cmd+t", "client.toolbar.reveal", ""),
+    ("alt+shift+cmd+t", "client.pane_header.reveal", ""),
+];
+
+/// The default keys that apply, lowest first. With `mac`, these include the
+/// keys of Rex for Mac, but not the ones that the desktop takes.
+pub fn default_bindings(mac: bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut bindings = DEFAULT_BINDINGS.to_vec();
+    if mac {
+        let desktop = crate::desktop_keys::DesktopKeys::load();
+        let taken = |key: &str| desktop.as_ref().is_some_and(|desktop| desktop.takes(key));
+        bindings.extend(SUPER_BINDINGS.iter().filter(|(key, ..)| !taken(key)));
+    }
+    bindings
+}
 
 /// The keys of copy mode, which apply only while it is on. They follow
 /// Rex for Mac's, which follow Vim's.
@@ -477,7 +591,7 @@ pub const COPY_MODE_BINDINGS: &[(&str, &str, &str)] = &[
 ];
 
 /// The default bindings as a layer for `client.keymap`.
-pub fn default_layer() -> Value {
+pub fn default_layer(defaults: &[(&str, &str, &str)]) -> Value {
     let binding = |(key, action, args): &(&str, &str, &str), mode: Option<&str>| {
         let mut binding = json!({"keys": [key], "action": action});
         if let Ok(args) = serde_json::from_str::<Value>(args) {
@@ -488,7 +602,7 @@ pub fn default_layer() -> Value {
         }
         binding
     };
-    let bindings: Vec<Value> = DEFAULT_BINDINGS
+    let bindings: Vec<Value> = defaults
         .iter()
         .map(|entry| binding(entry, None))
         .chain(
@@ -506,8 +620,16 @@ mod tests {
 
     #[test]
     fn default_bindings_name_known_actions() {
-        for (key, action, args) in DEFAULT_BINDINGS {
+        for (index, (key, action, args)) in DEFAULT_BINDINGS.iter().chain(SUPER_BINDINGS).enumerate() {
             assert!(find(action).is_some(), "{key} is bound to an unknown action {action}");
+            assert!(
+                !DEFAULT_BINDINGS
+                    .iter()
+                    .chain(SUPER_BINDINGS)
+                    .skip(index + 1)
+                    .any(|(other, ..)| other == key),
+                "{key} is bound twice"
+            );
             assert!(
                 args.is_empty() || serde_json::from_str::<Value>(args).is_ok(),
                 "{key} has arguments that are not JSON"

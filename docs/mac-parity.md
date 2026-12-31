@@ -73,10 +73,17 @@ On the Mac, app shortcuts use Command, so Control stays free for the terminal. L
 | Zoom pane | ⇧⌘↩ | Ctrl+Shift+Enter |
 | Close | ⌘W | Ctrl+Shift+W |
 | Undo close | ⇧⌘T | Ctrl+Shift+Z |
+| Split left, up | ⇧⌘←, ⇧⌘↑ | Ctrl+Alt+O, Ctrl+Alt+E |
+| Split Pane Best Fit | ⌘↩ | Ctrl+Shift+D |
+| Next, previous pane | ⌘], ⌘[ | Ctrl+Shift+], Ctrl+Shift+[ |
+| Navigate back, forward | ⌥⌘[, ⌥⌘] | Ctrl+Alt+[, Ctrl+Alt+] |
+| Find next, previous | ⌘G, ⇧⌘G | Ctrl+Shift+G, Ctrl+Shift+H |
 | Toggle sidebar | ⌘/ | Ctrl+Shift+B |
 | Find | ⌘F | Ctrl+Shift+F |
 | Activity | ⌘. | Ctrl+Shift+A |
 | Settings | ⌘, | Ctrl+comma |
+
+Mac Shortcuts on Super is a setting that rex-gnome has of its own. It adds the Mac's keys with Super in place of Command. Its action is `client.setting.interface.keyboard_trackpad.super_shortcuts`. The Mac's Send Key bindings have no match, because Linux sends keys such as Ctrl+Left as they are.
 
 ## Colors
 

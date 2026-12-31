@@ -627,12 +627,13 @@ impl Host {
     }
 
     fn load_keymap(self: &Rc<Self>, client: &ControlClient) {
+        let defaults = actions::default_bindings(crate::settings::Settings::load().super_shortcuts);
         let keymap = client.call::<Value>(
             "client.keymap",
             json!({
                 "actions": actions::declarations(),
-                "defaults": actions::default_layer(),
-                "overrides": crate::shortcuts::overrides_layer(&crate::shortcuts::load()),
+                "defaults": actions::default_layer(&defaults),
+                "overrides": crate::shortcuts::overrides_layer(&crate::shortcuts::load(), &defaults),
                 "server_actions": "all",
             }),
         );

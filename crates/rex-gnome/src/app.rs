@@ -204,6 +204,8 @@ pub struct App {
     pane_counts: RefCell<HashMap<String, usize>>,
     /// The client label that the hosts were last told.
     applied_label: RefCell<String>,
+    /// Whether the hosts were last told the shortcuts on Super.
+    applied_super: Cell<bool>,
     /// The toasts that are not gone yet, oldest first. The overlay shows
     /// one at a time, so the first is the one on screen.
     pub(crate) live_toasts: Rc<RefCell<Vec<adw::Toast>>>,
@@ -392,6 +394,7 @@ impl App {
         window.set_content(Some(&toasts));
 
         let applied_label = settings.client_label.clone();
+        let applied_super = settings.super_shortcuts;
         let app = Rc::new(Self {
             window,
             split,
@@ -457,6 +460,7 @@ impl App {
             session_link: RefCell::default(),
             pane_counts: RefCell::default(),
             applied_label: RefCell::new(applied_label),
+            applied_super: Cell::new(applied_super),
             live_toasts: Rc::default(),
             shown_tab: RefCell::default(),
             shortcut_rows: RefCell::default(),
@@ -917,6 +921,11 @@ impl App {
                 .then(|| settings.ssh_agent_socket.trim().to_owned()),
         );
         // Tell the servers when the app's label changed.
+        if self.applied_super.replace(settings.super_shortcuts) != settings.super_shortcuts {
+            for host in self.hosts.borrow().iter() {
+                host.reload_keymap();
+            }
+        }
         if *self.applied_label.borrow() != settings.client_label {
             self.applied_label.replace(settings.client_label.clone());
             for host in self.hosts.borrow().iter() {

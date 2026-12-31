@@ -155,6 +155,8 @@ pub struct Settings {
     pub autobalance: bool,
     /// Whether moving the pointer over a pane gives it the focus.
     pub focus_follows_mouse: bool,
+    /// Whether the keys of Rex for Mac work too, with Super for Command.
+    pub super_shortcuts: bool,
     /// Whether pinching a pane zooms it.
     pub use_gestures: bool,
     /// Which corner minimized floating panes sit in.
@@ -295,6 +297,7 @@ impl Default for Settings {
             inactive_surface_opacity: 1.0,
             autobalance: false,
             focus_follows_mouse: false,
+            super_shortcuts: false,
             use_gestures: true,
             chip_corner: "bottom_right".to_owned(),
             undo_close_secs: 60.0,
@@ -838,6 +841,14 @@ pub static DEFS: &[SettingDef] = &[
         PANES,
         "focus-follows-mouse",
         focus_follows_mouse
+    ),
+    flag!(
+        "interface.keyboard_trackpad.super_shortcuts",
+        "Mac Shortcuts on Super",
+        "Adds the keys of Rex for Mac, with Super in place of Command. On niri, the keys that niri takes are left out.",
+        INTERFACE,
+        "super-shortcuts",
+        super_shortcuts
     ),
     flag!(
         "interface.keyboard_trackpad.use_gestures",
@@ -1650,6 +1661,7 @@ mod tests {
             pane_headers: "on_hover".to_owned(),
             inactive_pane_opacity: 0.5,
             animation_style: "natural".to_owned(),
+            super_shortcuts: true,
             copy_on_select: true,
             clipboard_write: false,
             remote_control: true,

@@ -16,16 +16,23 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | Next tab, previous tab | Ctrl+Page Down, Ctrl+Page Up |
 | Go to tab 1 to 8, last tab | Alt+1 to Alt+8, Alt+9 |
 | Split right, split down | Ctrl+Shift+O, Ctrl+Shift+E |
+| Split left, split up | Ctrl+Alt+O, Ctrl+Alt+E |
+| Split where it fits best | Ctrl+Shift+D |
 | Move focus | Ctrl+Alt+arrow |
+| Next pane, previous pane | Ctrl+Shift+], Ctrl+Shift+[ |
+| Go back, go forward | Ctrl+Alt+[, Ctrl+Alt+] |
 | Zoom pane | Ctrl+Shift+Enter |
 | Close pane | Ctrl+Shift+W |
 | Undo close | Ctrl+Shift+Z |
 | Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V |
-| Find | Ctrl+Shift+F |
+| Find, next match, previous match | Ctrl+Shift+F, Ctrl+Shift+G, Ctrl+Shift+H |
 | Activity | Ctrl+Shift+A |
 | Show or hide the sidebar | Ctrl+Shift+B |
 | Font size | Ctrl+Plus, Ctrl+Minus, Ctrl+0 |
-| Settings | Ctrl+comma |
+| Settings, Diagnostics | Ctrl+comma, Ctrl+Shift+comma |
+| Change the toolbar layout | Ctrl+Shift+S |
+| Show a hidden toolbar, show pane headers | Ctrl+Alt+B, Ctrl+Alt+Shift+B |
+| Dismiss a notice | Ctrl+Shift+period |
 | Full screen | F11 |
 | Go to Anything | Ctrl+Alt+P |
 | Go to Directory, Insert Path | Ctrl+Alt+G, Ctrl+Alt+I |
@@ -35,7 +42,9 @@ The default keys follow Ghostty on Linux. Where Ghostty has no key for an action
 | Move tab left, right | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down |
 | Move pane | Ctrl+Alt+Shift+arrow |
 | Float pane, minimize it | Ctrl+Alt+Enter, Ctrl+Alt+M |
-| New window | Ctrl+Alt+Shift+N |
+| New window, close window | Ctrl+Alt+Shift+N, Ctrl+Shift+Q |
+| New session on a host | Ctrl+Alt+N |
+| Mark a tab as unread | Ctrl+Alt+U |
 | Open a link | Ctrl+click |
 | Close a tab | Middle click |
 
@@ -46,6 +55,10 @@ Select a command in the command palette and press Ctrl+Return. Then press the ne
 You can also use **Settings > Shortcuts**, which stays open while you change more than one.
 
 If the key is in use, the app says what it runs and asks first. On niri, the app also knows the keys that niri takes.
+
+## Mac Shortcuts on Super
+
+**Settings > Shortcuts > Mac Shortcuts on Super** adds the keys of Rex for Mac, with Super in place of Command. The keys above still work. On niri, the keys that niri takes are left out.
 
 ## The Quick Terminal
 

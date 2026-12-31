@@ -427,6 +427,12 @@ fn binding_mods(state: gdk::ModifierType) -> String {
         .collect()
 }
 
+/// How bindings spell a key with modifiers, such as `cmd+shift+t`, from what
+/// the key types without shift.
+pub fn binding_spelling(unshifted: gdk::Key, state: gdk::ModifierType) -> Option<String> {
+    Some(format!("{}{}", binding_mods(state), binding_key_name(unshifted)?))
+}
+
 /// The name bindings use for a key, from what the key types without shift.
 fn binding_key_name(unshifted: gdk::Key) -> Option<String> {
     let name = match unshifted {

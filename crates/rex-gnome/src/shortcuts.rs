@@ -8,8 +8,6 @@ use gtk::glib;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::actions;
-
 /// One recorded shortcut: the key that runs an action, in place of the
 /// app's default keys for it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,7 +67,7 @@ fn replace(recorded: &mut Vec<Recorded>, action: &str, args: &Value, key: &str) 
 
 /// The recorded shortcuts as `client.keymap`'s `overrides`: each binds its
 /// key and takes the app's default keys off the action.
-pub fn overrides_layer(recorded: &[Recorded]) -> Value {
+pub fn overrides_layer(recorded: &[Recorded], defaults: &[(&str, &str, &str)]) -> Value {
     let mut bindings = Vec::new();
     let mut removals = Vec::new();
     for entry in recorded {
@@ -78,7 +76,7 @@ pub fn overrides_layer(recorded: &[Recorded]) -> Value {
             binding["args"] = entry.args.clone();
         }
         bindings.push(binding);
-        for (key, action, args) in actions::DEFAULT_BINDINGS {
+        for (key, action, args) in defaults {
             let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
             if *action == entry.action && args == entry.args && *key != entry.key {
                 removals.push(json!({"keys": [key], "action": action}));
@@ -91,6 +89,7 @@ pub fn overrides_layer(recorded: &[Recorded]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions;
 
     #[test]
     fn a_key_runs_one_action() {
@@ -114,7 +113,7 @@ mod tests {
             args: Value::Null,
             key: "ctrl+alt+t".to_owned(),
         }];
-        let layer = overrides_layer(&recorded);
+        let layer = overrides_layer(&recorded, actions::DEFAULT_BINDINGS);
         assert_eq!(
             layer[0]["bindings"][0],
             json!({"keys": ["ctrl+alt+t"], "action": "client.tab.new"})
