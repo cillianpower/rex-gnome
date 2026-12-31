@@ -297,6 +297,8 @@ impl App {
         let title = gtk::Label::new(None);
         title.add_css_class("heading");
         title.set_ellipsize(pango::EllipsizeMode::End);
+        // As with the tabs, the names on the session button give way first.
+        title.set_width_chars(10);
         let center = gtk::Stack::new();
         center.set_hexpand(true);
         // The title needs no more room than it has when the tabs are hidden.
@@ -1933,16 +1935,20 @@ impl App {
     }
 
     /// Shows a session and its host on the session button. The button can
-    /// shorten them, so its tooltip has them in full.
-    fn show_session_name(&self, session: &str, host: &str) {
-        self.session_label.set_text(session);
+    /// shorten them, so its tooltip has them in full. Without a session, the
+    /// button keeps the last name until the host lists its sessions.
+    fn show_session_name(&self, session: Option<&str>, host: &str) {
+        if let Some(session) = session {
+            self.session_label.set_text(session);
+        }
         self.host_label.set_text(host);
         self.host_label.set_visible(!host.is_empty());
-        let tooltip = if host.is_empty() {
-            "Change Session…".to_owned()
-        } else {
-            format!("{session}\n{host}\nChange Session…")
-        };
+        let names = [session.unwrap_or_default(), host, "Change Session…"];
+        let tooltip = names
+            .into_iter()
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         if self.session_button.tooltip_text().as_deref() != Some(tooltip.as_str()) {
             self.session_button.set_tooltip_text(Some(&tooltip));
         }
@@ -1951,7 +1957,7 @@ impl App {
     fn refresh_toolbar(self: &Rc<Self>) {
         let Some((host, session_id)) = self.selected() else {
             self.show_tabs(&[]);
-            self.show_session_name("No Session", "");
+            self.show_session_name(Some("No Session"), "");
             self.title.set_text("");
             self.tabs.set_visible(false);
             self.window.set_title(Some("Rex"));
@@ -1963,11 +1969,11 @@ impl App {
             ConnectionState::Disconnected(_) => format!("{} · Offline", host.label()),
         };
         let Some(session) = host.session(&session_id) else {
-            self.show_session_name(&self.session_label.text(), &host_text);
+            self.show_session_name(None, &host_text);
             self.show_tabs(&[]);
             return;
         };
-        self.show_session_name(&session.label, &host_text);
+        self.show_session_name(Some(&session.label), &host_text);
         if self.quick_terminal.get() {
             self.window.set_title(Some("Quick Terminal"));
         } else {
@@ -3091,6 +3097,7 @@ impl App {
                 "tab_ends": self.tab_ends(),
                 "tabs_width": self.tabs.ancestor(gtk::ScrolledWindow::static_type()).map(|tabs| tabs.width()),
                 "session_tooltip": self.session_button.tooltip_text().map(|text| text.to_string()),
+                "title": self.bounds_in_window(&self.title),
                 "session_name": self.bounds_in_window(&self.session_label),
                 "session_host": self.bounds_in_window(&self.host_label),
                 "bounds": self.bounds_in_window(&self.header),

@@ -2968,8 +2968,9 @@ def user_styles(h, label, css):
         time.sleep(0.3)
         yield
     finally:
-        h.stop_app()
+        # First, so that a crash of the app does not leave it for other tests.
         os.remove(styles)
+        h.stop_app()
         h.start_app()
 
 
@@ -3024,10 +3025,19 @@ def test_session_button(h):
             expect(name[0] + name[2] <= beside[0], f"the host at {beside} is not beside the name at {name}")
             expect(name[1] < beside[1] + beside[3] / 2 < name[1] + name[3], "the host is not on the line of the name")
             expect(bar["tabs_width"] >= 160, f"in a window {width} wide, the tabs have {bar['tabs_width']}")
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar", lambda: h.state()["sidebar"])
+        time.sleep(0.5)
+        h.shot("session-button-sidebar")
+        expect(toolbar()["title"][2] >= 60, f"beside the sidebar, the tab's title has {toolbar()['title'][2]}")
+        h.do("client.sidebar.toggle")
+        h.until("the sidebar to close", lambda: not h.state()["sidebar"])
         h.stop("long-server")
         h.until("the state of the host in the tooltip", lambda: "· " in toolbar()["session_tooltip"])
         h.shot("session-button-offline")
     finally:
+        if h.state()["sidebar"]:
+            h.do("client.sidebar.toggle")
         h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
         h.api("hosts.remove", {"id": host_id})
         h.stop("long-server")
