@@ -3159,57 +3159,6 @@ def focused_block(h, session_id, window_id):
     return None
 
 
-def test_toolbar_size(h):
-    """The toolbar is compact when the desktop has no window buttons, or when the setting asks for it."""
-    session_id, _ = h.fresh_session("toolbar-size")
-    h.key("ctrl+shift+t")
-    h.until("a second tab", lambda: h.tabs(session_id) == (2, 1))
-    setting = "client.setting.interface.toolbar."
-
-    def height():
-        return h.state()["toolbar"]["bounds"][3]
-
-    title_bar = height()
-    expect(title_bar >= 40, f"the toolbar with window buttons is {title_bar} high")
-    h.do(setting + "size", {"value": "compact"})
-    h.until("a compact toolbar", lambda: height() <= 32)
-    h.shot("toolbar-compact-with-buttons")
-    h.do(setting + "size", {"value": "automatic"})
-    h.until("the title bar's height again", lambda: height() == title_bar)
-    # A desktop with no buttons in title bars, as in niri with GNOME's
-    # button-layout set to ":".
-    gtk = os.path.join(h.dir, "config", "gtk-4.0")
-    os.makedirs(gtk)
-    with open(os.path.join(gtk, "settings.ini"), "w") as file:
-        file.write("[Settings]\ngtk-decoration-layout=:\n")
-    h.stop_app()
-    h.start_app()
-    try:
-        h.action("select-session", "toolbar-size")
-        h.until("the tabs", lambda: len(h.state()["tab_bounds"]) == 2)
-        h.until("a compact toolbar without window buttons", lambda: height() <= 32)
-        h.shot("toolbar-compact")
-        # The tabs still take clicks.
-        x, y, width, tall = h.state()["tab_bounds"][0]
-        h.click(x + 30, y + tall / 2)
-        h.until("a click to show the first tab", lambda: h.tabs(session_id) == (2, 0))
-        for layout in ("left", "below"):
-            h.do(setting + "layout", {"value": layout})
-            h.until(f"the toolbar to go {layout}", lambda: (s := h.state())["sidebar"] == (layout == "left")
-                    and s["toolbar"]["below"] == (layout == "below"))
-            time.sleep(0.5)
-            expect(height() <= 32, f"the toolbar of the layout {layout} is {height()} high")
-            h.shot("toolbar-compact-" + layout)
-        h.do(setting + "size", {"value": "comfortable"})
-        h.until("the setting to win over the desktop", lambda: height() >= 40)
-    finally:
-        h.do(setting + "size", {"value": "automatic"})
-        h.do(setting + "layout", {"value": "above"})
-        shutil.rmtree(gtk)
-        h.stop_app()
-        h.start_app()
-
-
 def test_toolbar_menu(h):
     """Opens the menu of the empty toolbar and the empty sidebar, and changes the view from it."""
     session_id, _ = h.fresh_session("toolbar-menu")
@@ -4808,7 +4757,6 @@ TESTS = [
     ("confirm-before-closing", test_confirm_before_closing),
     ("rex-links", test_rex_links),
     ("dismiss-notice", test_dismiss_notice),
-    ("toolbar-size", test_toolbar_size),
     ("toolbar-menu", test_toolbar_menu),
     ("pane-and-host-menus", test_pane_and_host_menus),
     ("edit-host", test_edit_host),

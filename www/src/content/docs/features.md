@@ -23,8 +23,7 @@ rex-gnome is early. It is usable for daily terminal work with Rex server 1.0.
 - Motion: panes that slide when they open and close, text that wraps as a pane changes size, and a cursor that can glide and leave a trail
 - Key bindings from the server's `init.lua`, with hints for key sequences, and shortcuts that you record in the app
 - Command palette, Go to Anything, session picker, Activity, and a sidebar with filters for tabs and hosts
-- Tabs above or below the panes, or in a sidebar on the left or right that you can resize
-- A toolbar that hides, and that is smaller on a desktop with no buttons in title bars
+- Tabs above or below the panes, or in a sidebar on the left or right that you can resize, and a toolbar that hides
 - Tabs and sessions that you drag to a new place, with previews, pane icons, mute, and unread marks
 - A question before a close that ends a program at work, and Undo Close
 - More windows, and a quick terminal
