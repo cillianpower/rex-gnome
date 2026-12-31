@@ -313,7 +313,7 @@ impl App {
                         popover.unparent();
                     }
                 });
-                if app.window.visible_dialog().is_none() {
+                if !app.palette.is_open() && app.window.visible_dialog().is_none() {
                     app.focus_terminal();
                 }
             }

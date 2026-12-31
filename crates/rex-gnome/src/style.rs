@@ -27,8 +27,6 @@ struct Tokens {
     pane_border: String,
     pane_border_focused: String,
     raised: String,
-    /// The command palette, which is a dialog.
-    dialog: String,
     stroke: String,
     control: String,
     highlight: String,
@@ -67,7 +65,6 @@ fn primer_tokens(dark: bool) -> Tokens {
         pane_border: token("#e7e9eb", "rgba(255, 255, 255, 0.07)"),
         pane_border_focused: token("#d1d2d5", "#31353b"),
         raised: token("#fafbfc", "#1e2023"),
-        dialog: token("#fafbfc", "#1e2023"),
         stroke: token("#d1d2d5", "#424549"),
         control: token("rgba(31, 35, 40, 0.05)", "rgba(230, 237, 243, 0.06)"),
         highlight: token("#0062f6", "#1c63c7"),
@@ -119,11 +116,6 @@ fn derived_tokens(theme: &TerminalTheme) -> Tokens {
         } else {
             mix(background, white, 0.5)
         }),
-        dialog: hex(if dark {
-            mix(background, foreground, 0.08)
-        } else {
-            mix(background, white, 0.5)
-        }),
         stroke: rgba(foreground, 0.22),
         control: rgba(foreground, 0.06),
         highlight: hex(theme.ansi[4]),
@@ -158,7 +150,6 @@ fn system_tokens() -> Tokens {
         pane_border: color("border-color"),
         pane_border_focused: text("30%"),
         raised: color("popover-bg-color"),
-        dialog: color("dialog-bg-color"),
         stroke: color("border-color"),
         control: text("7%"),
         highlight: color("accent-bg-color"),
@@ -284,7 +275,6 @@ fn css(theme: &TerminalTheme, look: &Look) -> String {
         ("@pane_border@", &tokens.pane_border),
         ("@pane@", &tokens.pane),
         ("@raised@", &tokens.raised),
-        ("@dialog@", &tokens.dialog),
         ("@stroke@", &tokens.stroke),
         ("@control@", &tokens.control),
         ("@highlight@", &tokens.highlight),

@@ -462,14 +462,8 @@ rex-pane-layout.compact .pane-drop {
 
 /* The command palette. */
 
-dialog.palette-dialog sheet {
-  background-color: @dialog@;
-  color: @text@;
-}
-
 .palette {
   min-width: 420px;
-  padding: 6px;
 }
 
 .palette-title {

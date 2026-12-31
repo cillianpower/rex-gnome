@@ -392,7 +392,6 @@ impl App {
         split.set_sidebar_width_fraction(0.5);
         center.set_visible_child_name(if settings.show_sidebar { "title" } else { "tabs" });
 
-        let palette = Palette::new(&window);
         let key_hints = gtk::Box::new(gtk::Orientation::Vertical, 6);
         key_hints.add_css_class("key-hints");
         key_hints.set_halign(gtk::Align::Center);
@@ -407,6 +406,7 @@ impl App {
         pane_color.add_css_class("pane-color");
         pane_color.set_visible(false);
         overlay.add_overlay(&pane_color);
+        let palette = Palette::new(&overlay);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
@@ -560,9 +560,9 @@ impl App {
 
         // Shortcuts are read before the terminal sees the key, because the
         // terminal takes every key it is given.
-        // The keys of a dialog do not pass through the window, and the
-        // palette is one.
-        for widget in [app.window.upcast_ref::<gtk::Widget>(), app.palette.dialog()] {
+        // The keys of a menu do not pass through the window, and the palette
+        // is one.
+        for widget in [app.window.upcast_ref::<gtk::Widget>(), app.palette.menu().upcast_ref()] {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(glib::clone!(
@@ -2882,14 +2882,9 @@ impl App {
         self.modes.borrow().last().map(|(name, _)| name.clone())
     }
 
-    /// The dialog on top, if it is not the palette.
-    fn other_dialog(&self) -> Option<adw::Dialog> {
-        self.window.visible_dialog().filter(|dialog| !self.palette.is(dialog))
-    }
-
     fn key_pressed(self: &Rc<Self>, controller: &gtk::EventControllerKey) -> glib::Propagation {
         // A dialog has the keyboard to itself.
-        if self.other_dialog().is_some() {
+        if self.window.visible_dialog().is_some() {
             return glib::Propagation::Proceed;
         }
         let Some(event) = controller
@@ -2924,7 +2919,6 @@ impl App {
                     self.run(&binding.action, &binding.args);
                     glib::Propagation::Stop
                 }
-                _ if self.palette.hold_key(event.keyval(), event.modifier_state()) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             };
         }
@@ -3181,7 +3175,7 @@ impl App {
                 let follows = self.settings.borrow().focus_follows_mouse;
                 let focused = self.focused_block.borrow().as_deref() == Some(block_id);
                 // A list or a dialog over the panes keeps the focus.
-                let covered = self.window.visible_dialog().is_some();
+                let covered = self.palette.is_open() || self.window.visible_dialog().is_some();
                 if follows
                     && !focused
                     && !covered
@@ -3427,7 +3421,7 @@ impl App {
             })),
             "panes": panes,
             "palette_open": self.palette.is_open(),
-            "dialog_open": self.other_dialog().is_some(),
+            "dialog_open": self.window.visible_dialog().is_some(),
             "sidebar": self.split.shows_sidebar(),
             "sidebar_side": if self.split.sidebar_position() == gtk::PackType::End { "right" } else { "left" },
             "toolbar": {
@@ -3486,11 +3480,16 @@ impl App {
         state["pane_over"] = self.pane_over_state();
         state["panes_moving"] = json!(self.layout.is_moving());
         state["panes_leaving"] = json!(self.layout.leaving());
-        state["dialog_title"] = json!(self.other_dialog().map(|dialog| dialog.title().to_string()));
-        state["dialog_text"] = json!(self.other_dialog().and_downcast::<adw::AlertDialog>().map(|dialog| [
-            dialog.heading().unwrap_or_default().to_string(),
-            dialog.body().to_string()
-        ]));
+        state["dialog_title"] = json!(self.window.visible_dialog().map(|dialog| dialog.title().to_string()));
+        state["dialog_text"] = json!(
+            self.window
+                .visible_dialog()
+                .and_downcast::<adw::AlertDialog>()
+                .map(|dialog| [
+                    dialog.heading().unwrap_or_default().to_string(),
+                    dialog.body().to_string()
+                ])
+        );
         state["switches"] = crate::preferences::switches_state(self);
         state["shortcut_rows"] = crate::preferences::shortcut_rows_state(self);
         let place = |widget: &gtk::Widget| {

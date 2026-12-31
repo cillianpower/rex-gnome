@@ -798,6 +798,63 @@ def test_palette(h):
     h.key("Escape")
     h.until("Escape to close the palette", lambda: not h.state()["palette_open"])
 
+
+def test_palette_menu(h):
+    """The palette hangs in the middle of the window as a menu, and a click beside it only closes it."""
+    session_id, block_id = h.fresh_session("palette-menu")
+    h.do("pane.split.right")
+    h.until("two panes", lambda: len(h.blocks(session_id)[0]) == 2 and len(h.state()["panes"]) == 2)
+    h.until("the panes to rest", lambda: not h.state()["panes_moving"])
+
+    def in_the_middle():
+        state = h.state()
+        if not state["palette_bounds"]:
+            return False
+        left = min(pane["bounds"][0] for pane in state["panes"])
+        right = max(pane["bounds"][0] + pane["bounds"][2] for pane in state["panes"])
+        x, _, width, _ = state["palette_bounds"]
+        return abs(x + width / 2 - (left + right) / 2) < 3
+
+    h.do("client.palette.toggle")
+    h.until("the palette to open in the middle", in_the_middle)
+    top, tall = h.state()["palette_bounds"][1], h.state()["palette_bounds"][3]
+
+    # It is as tall as its rows, and stays open as it grows again.
+    h.type("split")
+    h.until("the palette to be shorter for fewer rows", lambda: h.state()["palette_bounds"][3] < tall - 50)
+    h.key(*["BackSpace"] * 5)
+    h.until("the palette to be as tall as before", lambda: h.state()["palette_bounds"][3] == tall)
+    expect(h.state()["palette_bounds"][1] == top, "the palette moved down or up as it changed size")
+
+    # Tab goes down the list. It does not leave the field.
+    h.key("Tab")
+    h.type("split pane down")
+    h.until("typing after Tab to reach the field", lambda: h.state()["palette_rows"][:1] == ["Split Pane Down"])
+
+    def right_edge():
+        return max(pane["bounds"][0] + pane["bounds"][2] for pane in h.state()["panes"])
+
+    window = h.xdo("search", "--onlyvisible", "--name", "Rex").split()[0]
+    size = dict(line.split("=") for line in h.xdo("getwindowgeometry", "--shell", window).splitlines())
+    edge = right_edge()
+    try:
+        h.xdo("windowsize", window, str(int(size["WIDTH"]) - 200), size["HEIGHT"])
+        h.until("the palette to stay in the middle of a smaller window",
+                lambda: right_edge() < edge - 150 and in_the_middle())
+    finally:
+        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
+    h.until("the palette to be in the middle of the window at its size before",
+            lambda: right_edge() == edge and in_the_middle())
+
+    # The click is on the pane that does not have the focus.
+    focused = h.pane()["block_id"]
+    other = next(pane for pane in h.state()["panes"] if pane["block_id"] != focused)
+    x, y, width, height = other["bounds"]
+    h.click(x + width / 2, y + height - 20)
+    h.until("a click beside the palette to close it", lambda: not h.state()["palette_open"])
+    h.until("the keyboard to return to the terminal", lambda: h.pane()["has_keyboard_focus"])
+    expect(h.pane()["block_id"] == focused, "the click that closed the palette went to a pane too")
+
     h.key("ctrl+shift+k")
     h.until("the session picker to open", lambda: h.state()["palette_open"])
     h.type("made-here")
@@ -3797,13 +3854,14 @@ def test_system_colors(h):
 
 
 def test_floating_style(h):
-    """A gtk.css styles floating panes by the class `floating`, and the palette as any dialog."""
+    """A gtk.css styles floating panes by the class `floating`, and the palette as any menu."""
     styles = os.path.join(h.dir, "config", "gtk-4.0", "gtk.css")
     os.makedirs(os.path.dirname(styles), exist_ok=True)
     try:
         h.stop_app()
         with open(styles, "w") as file:
-            file.write(".floating, dialog-host > dialog sheet { background-color: #405060; }\n")
+            file.write(".floating { background-color: #405060; }\n"
+                       "popover.menu > contents { padding: 100px; }\n")
         h.start_app()
         session_id, _ = h.fresh_session("floating-style")
 
@@ -3812,10 +3870,9 @@ def test_floating_style(h):
             return pixel(h.shot(name), left + bounds[0] + across, top + bounds[1] + down)
 
         h.do("client.palette.toggle")
-        h.until("the palette to open", lambda: h.state()["palette_open"])
-        # Inside its border, before its rows begin.
-        h.until("the palette to take the style", lambda: color(
-            "floating-style-palette", h.state()["palette_bounds"], 4, h.state()["palette_bounds"][3] / 2) == "#405060")
+        # Its place shows the style. A picture of the window has no menus.
+        h.until("the palette to take the style of menus",
+                lambda: (h.state()["palette_bounds"] or [0, 0])[1] > 140)
         h.do("client.palette.toggle")
         h.until("the palette to close", lambda: not h.state()["palette_open"])
 
@@ -4711,6 +4768,7 @@ TESTS = [
     ("super-shortcuts", test_super_shortcuts),
     ("config-bindings", test_config_bindings),
     ("palette", test_palette),
+    ("palette-menu", test_palette_menu),
     ("prompts", test_prompts),
     ("key-hints", test_key_hints),
     ("setting-actions", test_setting_actions),
