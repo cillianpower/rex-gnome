@@ -96,6 +96,7 @@ pub struct App {
     pane_color: gtk::Box,
     session_label: gtk::Label,
     host_label: gtk::Label,
+    host_state_label: gtk::Label,
     session_button: gtk::Button,
     /// The toolbar, and the view that holds it above or below the panes.
     header: adw::HeaderBar,
@@ -261,19 +262,26 @@ impl App {
         session_label.add_css_class("session-name");
         let host_label = gtk::Label::new(None);
         host_label.add_css_class("session-host");
+        // Its own label, so that a long name never hides it.
+        let host_state_label = gtk::Label::new(None);
+        host_state_label.add_css_class("session-host");
+        let host_text = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        host_text.append(&host_label);
+        host_text.append(&host_state_label);
         // One line, so that the toolbar can be as short as other header bars.
         let session_text = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         session_text.set_valign(gtk::Align::Center);
         session_label.set_valign(gtk::Align::Baseline);
+        host_text.set_valign(gtk::Align::Baseline);
         host_label.set_valign(gtk::Align::Baseline);
-        // Long names leave room for the tabs. The host's text can end with
-        // the state of its connection, so its middle goes first.
+        host_state_label.set_valign(gtk::Align::Baseline);
+        // Long names leave room for the tabs.
         session_label.set_ellipsize(pango::EllipsizeMode::End);
         session_label.set_max_width_chars(26);
-        host_label.set_ellipsize(pango::EllipsizeMode::Middle);
+        host_label.set_ellipsize(pango::EllipsizeMode::End);
         host_label.set_max_width_chars(26);
         session_text.append(&session_label);
-        session_text.append(&host_label);
+        session_text.append(&host_text);
         let session_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         session_content.append(&gtk::Image::from_icon_name("rex-session-symbolic"));
         session_content.append(&session_text);
@@ -389,6 +397,7 @@ impl App {
             pane_color,
             session_label,
             host_label,
+            host_state_label,
             session_button: session_button.clone(),
             header,
             content_view,
@@ -1937,13 +1946,22 @@ impl App {
     /// Shows a session and its host on the session button. The button can
     /// shorten them, so its tooltip has them in full. Without a session, the
     /// button keeps the last name until the host lists its sessions.
-    fn show_session_name(&self, session: Option<&str>, host: &str) {
+    fn show_session_name(&self, session: Option<&str>, host: &str, state: &str) {
         if let Some(session) = session {
             self.session_label.set_text(session);
         }
         self.host_label.set_text(host);
-        self.host_label.set_visible(!host.is_empty());
-        let names = [session.unwrap_or_default(), host, "Change Session…"];
+        self.host_state_label.set_text(state);
+        // An empty box would still take the space before it.
+        if let Some(host_text) = self.host_label.parent() {
+            host_text.set_visible(!host.is_empty());
+        }
+        let session = if host.is_empty() {
+            Default::default()
+        } else {
+            self.session_label.text()
+        };
+        let names = [session.as_str(), &format!("{host}{state}"), "Change Session…"];
         let tooltip = names
             .into_iter()
             .filter(|name| !name.is_empty())
@@ -1957,23 +1975,23 @@ impl App {
     fn refresh_toolbar(self: &Rc<Self>) {
         let Some((host, session_id)) = self.selected() else {
             self.show_tabs(&[]);
-            self.show_session_name(Some("No Session"), "");
+            self.show_session_name(Some("No Session"), "", "");
             self.title.set_text("");
             self.tabs.set_visible(false);
             self.window.set_title(Some("Rex"));
             return;
         };
-        let host_text = match host.state() {
-            ConnectionState::Connected => host.label(),
-            ConnectionState::Connecting => format!("{} · Connecting…", host.label()),
-            ConnectionState::Disconnected(_) => format!("{} · Offline", host.label()),
+        let state = match host.state() {
+            ConnectionState::Connected => "",
+            ConnectionState::Connecting => " · Connecting…",
+            ConnectionState::Disconnected(_) => " · Offline",
         };
         let Some(session) = host.session(&session_id) else {
-            self.show_session_name(None, &host_text);
+            self.show_session_name(None, &host.label(), state);
             self.show_tabs(&[]);
             return;
         };
-        self.show_session_name(Some(&session.label), &host_text);
+        self.show_session_name(Some(&session.label), &host.label(), state);
         if self.quick_terminal.get() {
             self.window.set_title(Some("Quick Terminal"));
         } else {
@@ -3100,6 +3118,8 @@ impl App {
                 "title": self.bounds_in_window(&self.title),
                 "session_name": self.bounds_in_window(&self.session_label),
                 "session_host": self.bounds_in_window(&self.host_label),
+                "host_state": self.host_state_label.text().to_string(),
+                "host_state_shortened": self.host_state_label.layout().is_ellipsized(),
                 "bounds": self.bounds_in_window(&self.header),
             },
             // Where the window's content starts on its surface, which is

@@ -2970,8 +2970,10 @@ def user_styles(h, label, css):
     finally:
         # First, so that a crash of the app does not leave it for other tests.
         os.remove(styles)
-        h.stop_app()
-        h.start_app()
+        try:
+            h.stop_app()
+        finally:
+            h.start_app()
 
 
 def test_toolbar_height(h):
@@ -3001,14 +3003,15 @@ def test_session_button(h):
     h.focus_window()
     window = h.xdo("getwindowfocus")
     size = dict(line.split("=") for line in h.xdo("getwindowgeometry", "--shell", window).splitlines())
-    h.start_server("long-server", socket, "long-state")
-    h.rex("new", session, "--", *SHELL, socket=socket)
-    host_id = h.api("hosts.put", {"host": {"label": host, "endpoints": [f"unix://{socket}"]}})["host"]["id"]
+    host_id = None
 
     def toolbar():
         return h.state()["toolbar"]
 
     try:
+        h.start_server("long-server", socket, "long-state")
+        h.rex("new", session, "--", *SHELL, socket=socket)
+        host_id = h.api("hosts.put", {"host": {"label": host, "endpoints": [f"unix://{socket}"]}})["host"]["id"]
         h.until("the app to learn of the session",
                 lambda: any(s["label"] == session for item in h.state()["hosts"] for s in item["sessions"]))
         h.action("select-session", session)
@@ -3033,14 +3036,20 @@ def test_session_button(h):
         h.do("client.sidebar.toggle")
         h.until("the sidebar to close", lambda: not h.state()["sidebar"])
         h.stop("long-server")
-        h.until("the state of the host in the tooltip", lambda: "· " in toolbar()["session_tooltip"])
+        h.until("the state of the host", lambda: toolbar()["host_state"].startswith(" · "))
         h.shot("session-button-offline")
+        bar = toolbar()
+        expect(not bar["host_state_shortened"], "a long name hides the state of the host")
+        expect(bar["session_tooltip"].startswith(f"{session}\n{host} · "),
+               f"the tooltip of an offline host is {bar['session_tooltip']!r}")
     finally:
+        # What needs no answer from the app comes first, in case it crashed.
+        if host_id:
+            h.api("hosts.remove", {"id": host_id})
+        h.stop("long-server")
+        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"], check=False)
         if h.state()["sidebar"]:
             h.do("client.sidebar.toggle")
-        h.xdo("windowsize", window, size["WIDTH"], size["HEIGHT"])
-        h.api("hosts.remove", {"id": host_id})
-        h.stop("long-server")
     h.until("the host to go", lambda: len(h.state()["hosts"]) == 1)
 
 
